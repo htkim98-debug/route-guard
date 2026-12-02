@@ -417,7 +417,7 @@ async function fetchOfficial(bus){
     if (!res.ok) throw new Error('server ' + res.status);
     const j = await res.json();
     return (j.directions || []).map(v => ({id: v.id, city: city.id, bus, src:'official', dest: v.headsign, from:'',
-      desc: v.desc, main: v.main, dir: v.dir, trips: v.trips, pts: decodePoly(v.poly)})).filter(r => r.pts.length > 1);
+      desc: v.desc, main: v.main, dir: v.dir, trips: v.trips, school: !!v.school, pts: decodePoly(v.poly)})).filter(r => r.pts.length > 1);
   } finally { clearTimeout(timer); }
 }
 let findMode = 'drive', found = [];
@@ -461,7 +461,9 @@ async function findRoute(mode){
     sub.textContent = [r.from && 'from ' + r.from, (routeLen(r.pts)/1000).toFixed(1) + ' km',
       r.src === 'manual' || !r.src ? 'saved route' : ''].filter(Boolean).join(' · ');
     b.append(t);
-    if (r.src === 'official' && !r.main) { const tg = document.createElement('span'); tg.className = 'tag'; tg.textContent = 'Short / variant trip'; b.append(tg); }
+    if (r.src === 'official' && (r.school || !r.main)) {
+      const tg = document.createElement('span'); tg.className = 'tag'; tg.textContent = r.school ? 'School bus' : 'Short / variant trip'; b.append(tg);
+    }
     b.append(sub); b.addEventListener('click', () => start(bus, findMode === 'sim', all, r)); list.appendChild(b);
   });
   $('btnAuto').hidden = all.length < 2;

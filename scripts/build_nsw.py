@@ -13,8 +13,10 @@ import csv, io, json, math, os, re, sys, zipfile, collections, datetime
 # NSW cities offered in the app: (id, lat, lon, max distance in km from centre)
 CITIES = [("sydney", -33.8688, 151.2093, 75), ("newcastle", -32.9283, 151.7817, 55),
           ("centralcoast", -33.4269, 151.3417, 40), ("wollongong", -34.4278, 150.8931, 45)]
-MIN_SHARE = 0.02   # keep variants that run at least 2% of the bus number's trips
+MIN_SHARE = 0.02   # keep regular variants that run at least 2% of the bus number's trips in that city
 MAX_VARIANTS = 8
+MAX_SCHOOL = 30    # school routes are always kept (they run only a few trips a day)
+SCHOOL_TYPE = "712"
 
 def safe(bus):
     return re.sub(r"[^A-Z0-9]", "_", re.sub(r"\s+", "", bus.upper()))
@@ -56,16 +58,37 @@ def main(zip_path, out_dir):
         if t.get("route_direction"):
             rdesc[k] = t["route_direction"].strip()
 
-    # group by bus number, choose variants
+    # pass 1 over shapes: first and last point of every shape, to place it in a city
+    ends = {}
+    for r in rows(z, "shapes.txt"):
+        p = (float(r["shape_pt_lat"]), float(r["shape_pt_lon"]))
+        e = ends.get(r["shape_id"])
+        if e is None:
+            ends[r["shape_id"]] = [p, p]
+        else:
+            e[1] = p
+    def city_of(sid):
+        e = ends.get(sid)
+        if not e:
+            return None
+        mid = ((e[0][0] + e[1][0]) / 2, (e[0][1] + e[1][1]) / 2)
+        dist_km, c = min((km(mid[0], mid[1], c[1], c[2]), c) for c in CITIES)
+        return c[0] if dist_km <= c[3] else None
+
+    # group by (city, bus number) and choose variants within each city
     by_bus = collections.defaultdict(list)
     for (rid, d, sid), n in trips.items():
-        by_bus[routes[rid]["route_short_name"].strip()].append((n, rid, d, sid))
+        c = city_of(sid)
+        if c:
+            by_bus[(c, routes[rid]["route_short_name"].strip())].append((n, rid, d, sid))
     chosen = {}
-    for bus, vs in by_bus.items():
-        total = sum(v[0] for v in vs)
+    for key, vs in by_bus.items():
         vs.sort(reverse=True)
-        keep = [v for v in vs if v[0] / total >= MIN_SHARE][:MAX_VARIANTS] or vs[:1]
-        chosen[bus] = keep
+        school = [v for v in vs if routes[v[1]]["route_type"] == SCHOOL_TYPE][:MAX_SCHOOL]
+        regular = [v for v in vs if routes[v[1]]["route_type"] != SCHOOL_TYPE]
+        total = sum(v[0] for v in regular)
+        keep = [v for v in regular if v[0] / total >= MIN_SHARE][:MAX_VARIANTS] if regular else []
+        chosen[key] = keep + school or vs[:1]
     want = {v[3] for keep in chosen.values() for v in keep}
 
     shapes = collections.defaultdict(list)
@@ -77,7 +100,7 @@ def main(zip_path, out_dir):
 
     updated = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     per_city = collections.defaultdict(lambda: collections.defaultdict(list))
-    for bus, keep in chosen.items():
+    for (city_id, bus), keep in chosen.items():
         # main shape per direction = most trips in that direction
         main_dirs = {}
         for n, rid, d, sid in keep:
@@ -86,18 +109,14 @@ def main(zip_path, out_dir):
             pts = [(p[1], p[2]) for p in shapes.get(sid, [])]
             if len(pts) < 2:
                 continue
-            mid = pts[len(pts) // 2]
-            near = [(km(mid[0], mid[1], c[1], c[2]), c) for c in CITIES]
-            dist_km, city = min(near)
-            if dist_km > city[3]:
-                continue
             length = sum(km(*pts[i], *pts[i + 1]) for i in range(len(pts) - 1))
             r = routes[rid]
-            per_city[city[0]][bus].append({
+            per_city[city_id][bus].append({
                 "id": f"tfnsw-{sid}", "dir": d,
                 "headsign": heads[(rid, d, sid)].most_common(1)[0][0] or r["route_long_name"],
                 "desc": rdesc.get((rid, d, sid)) or r["route_long_name"],
                 "main": main_dirs[(rid, d)] == sid, "trips": n,
+                "school": r["route_type"] == SCHOOL_TYPE,
                 "km": round(length, 2), "poly": encode(pts)})
 
     total_files = 0
@@ -106,7 +125,7 @@ def main(zip_path, out_dir):
         os.makedirs(cdir, exist_ok=True)
         index = []
         for bus, variants in buses.items():
-            variants.sort(key=lambda v: (v["dir"], not v["main"], -v["trips"]))
+            variants.sort(key=lambda v: (v["school"], v["desc"], v["dir"], not v["main"], -v["trips"]))
             with open(os.path.join(cdir, safe(bus) + ".json"), "w") as f:
                 json.dump({"bus": bus, "city": city, "source": "Transport for NSW", "updated": updated,
                            "directions": variants}, f, separators=(",", ":"))

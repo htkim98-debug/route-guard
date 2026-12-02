@@ -93,6 +93,11 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
 #drive.wait #status{color:var(--muted);font-size:clamp(32px,9vw,64px)}
 #dist{font-family:var(--display);font-size:clamp(26px,8vw,52px);font-weight:700;font-variant-numeric:tabular-nums}
 #detail{font-size:18px;max-width:32ch}
+#turn{display:flex;align-items:center;gap:12px;background:var(--panel);border:2px solid var(--line);border-radius:14px;padding:10px 18px;font-family:var(--display);font-weight:700;font-size:clamp(22px,6.5vw,34px);font-variant-numeric:tabular-nums}
+#turn .arrow{font-size:1.4em;line-height:1;color:var(--accent)}
+#drive.off #turn{opacity:.35}
+.toggle{display:flex;align-items:center;gap:10px;font-weight:600}
+.toggle input{width:22px;height:22px;accent-color:var(--accent)}
 .meta{display:flex;gap:16px;flex-wrap:wrap;justify-content:center;color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
 #sim-tag{background:var(--warn);color:#fff;font-weight:700;padding:4px 10px;border-radius:99px;font-size:13px}
 .drive-btns{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
@@ -136,6 +141,7 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
       <button class="btn link" id="btnBack">← Change bus number</button>
       <p class="attr" id="attr">Route data © OpenStreetMap contributors</p>
     </div>
+    <label class="toggle" for="guideToggle" style="text-transform:none;letter-spacing:0;font-size:15px;color:var(--ink)"><input type="checkbox" id="guideToggle"> Turn-by-turn voice guidance</label>
     <p class="hint">You can start anywhere along the route, including a stop in the middle. The app finds your place on the route and works out your direction once the bus starts moving.</p>
     <div class="row">
       <button class="btn" id="btnTestAlert">Test alert (voice + vibration)</button>
@@ -195,6 +201,7 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
   <p id="status">FINDING ROUTE</p>
   <div id="dist">— m</div>
   <div id="detail">Waiting for GPS…</div>
+  <div id="turn" hidden><span class="arrow" id="turnArrow">↑</span><span id="turnText">Follow the route</span></div>
   <div class="meta"><span id="acc">GPS ± — m</span><span id="spd">— km/h</span></div>
   <div class="drive-btns">
     <button class="btn" id="btnLock">Lock screen</button>
@@ -249,7 +256,7 @@ if (!Array.isArray(routes) || !routes.length) {
 }
 routes.forEach(r => { if (!r.city) r.city = 'sydney'; });
 const saveRoutes = () => store.set('rg.routes2', routes);
-const settings = Object.assign({thr:20, rep:20}, store.get('rg.settings', {}));
+const settings = Object.assign({thr:20, rep:20, guide:true}, store.get('rg.settings', {}));
 $('thr').value = settings.thr; $('rep').value = settings.rep;
 ['thr','rep'].forEach(k => $(k).addEventListener('change', () => {
   const v = Number($(k).value);
@@ -608,6 +615,103 @@ function backOnRouteAlert(){ vibrate([200,150,200]); say('Back on route.'); }
 })();
 $('btnTestAlert').addEventListener('click', () => { unlockAudio(); offRouteAlert(35, 'on your left'); });
 
+/* ---------- Turn-by-turn guidance, worked out from the route shape ---------- */
+const TURN_STEP = 5, TURN_WIN = 8;   // resample every 5 m; look for heading change within 40 m
+function cumDist(pts){ const c = [0]; for (let i=1;i<pts.length;i++) c.push(c[i-1] + dist(pts[i-1][0],pts[i-1][1],pts[i][0],pts[i][1])); return c; }
+function findManeuvers(pts){
+  const cum = cumDist(pts), total = cum[cum.length-1], rs = [];
+  for (let s = 0, j = 0; s <= total; s += TURN_STEP) {
+    while (j < pts.length-2 && cum[j+1] < s) j++;
+    const t = (s - cum[j]) / ((cum[j+1] - cum[j]) || 1);
+    rs.push([pts[j][0] + t*(pts[j+1][0]-pts[j][0]), pts[j][1] + t*(pts[j+1][1]-pts[j][1])]);
+  }
+  if (rs.length < 4*TURN_WIN) return [];
+  const h = []; let prev = null;                         // unwrapped heading of each 5 m step
+  for (let k = 0; k < rs.length-1; k++) {
+    let b = dist(rs[k][0],rs[k][1],rs[k+1][0],rs[k+1][1]) < 0.5 && prev != null ? prev : bearing(rs[k][0],rs[k][1],rs[k+1][0],rs[k+1][1]);
+    if (prev != null) b = prev + ((((b - prev) % 360) + 540) % 360 - 180);
+    h.push(b); prev = b;
+  }
+  const flag = h.map((_, k) => k + TURN_WIN < h.length && Math.abs(h[k+TURN_WIN] - h[k]) > 25);
+  const avg = (a, b) => { a = Math.max(0, a); b = Math.min(h.length, b); let x = 0; for (let k=a;k<b;k++) x += h[k]; return b > a ? x/(b-a) : h[Math.min(a, h.length-1)]; };
+  const out = [];
+  for (let k = 0; k < flag.length; k++) {
+    if (!flag[k]) continue;
+    let a = k, b = k, gap = 0;
+    while (b + 1 < flag.length && gap < 6) { b++; if (flag[b]) gap = 0; else gap++; }
+    b -= gap; k = b + gap;
+    const e = Math.min(b + TURN_WIN, h.length-1);
+    const net = avg(e+1, e+7) - avg(a-6, a);
+    let rot = 0; for (let q = a; q < e; q++) rot += Math.abs(h[q+1] - h[q]);
+    const sTurn = ((a + b + TURN_WIN) / 2) * TURN_STEP;
+    if (sTurn < 15 || sTurn > total - 15) continue;
+    const dir = Math.abs(net) < 30 ? 'straight' : (net < 0 ? 'left' : 'right');
+    if (rot > Math.abs(net) + 150 && (e - a) * TURN_STEP < 160) {
+      out.push({s: a*TURN_STEP + TURN_WIN*TURN_STEP/2, type:'roundabout', dir: Math.abs(net) > 150 ? 'uturn' : dir});
+    } else if (Math.abs(net) >= 150) out.push({s: sTurn, type:'uturn', dir:'uturn'});
+    else if (Math.abs(net) >= 60) out.push({s: sTurn, type:'turn', dir});
+    else if (Math.abs(net) >= 40) out.push({s: sTurn, type:'bear', dir});
+  }
+  return out;
+}
+function phrase(m){
+  if (m.type === 'roundabout') return m.dir === 'straight' ? 'at the roundabout, go straight ahead'
+    : m.dir === 'uturn' ? 'at the roundabout, go all the way around' : `at the roundabout, turn ${m.dir}`;
+  if (m.type === 'uturn') return 'make a U-turn';
+  return m.type === 'bear' ? `keep ${m.dir}` : `turn ${m.dir}`;
+}
+const ARROWS = {left:'↰', right:'↱', straight:'↑', uturn:'↶'};
+const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+const fmtDist = d => d < 100 ? `${Math.max(10, Math.round(d/10)*10)} m` : `${Math.round(d/50)*50} m`;
+const sayDist = d => d < 100 ? `${Math.max(10, Math.round(d/10)*10)} metres` : `${Math.round(d/50)*50} metres`;
+function makeGuide(route){
+  if (!route) return null;
+  return {pts: route.pts, cum: cumDist(route.pts), man: findManeuvers(route.pts), s: null, endSaid: false};
+}
+function progressOn(G, lat, lon, windowed){
+  const P = proj(lat), [px,py] = P(lat,lon); let best = {d: Infinity, s: 0};
+  for (let i=0;i<G.pts.length-1;i++){
+    if (windowed && (G.cum[i+1] < G.s - 150 || G.cum[i] > G.s + 600)) continue;
+    const [ax,ay] = P(G.pts[i][0],G.pts[i][1]), [bx,by] = P(G.pts[i+1][0],G.pts[i+1][1]);
+    const dx=bx-ax, dy=by-ay, L2=dx*dx+dy*dy;
+    let t = L2 ? ((px-ax)*dx+(py-ay)*dy)/L2 : 0; t = Math.max(0, Math.min(1, t));
+    const d = Math.hypot(px-(ax+t*dx), py-(ay+t*dy));
+    if (d < best.d) best = {d, s: G.cum[i] + t*(G.cum[i+1]-G.cum[i])};
+  }
+  return best;
+}
+function sayGuide(text){
+  try { if (window.speechSynthesis && speechSynthesis.speaking) return false; } catch(e){}
+  say(text); return true;
+}
+function showTurn(arrow, text){ $('turn').hidden = false; $('turnArrow').textContent = arrow; $('turnText').textContent = text; }
+function guide(lat, lon, speed){
+  const G = S.guide; if (!G || !settings.guide) { $('turn').hidden = true; return; }
+  let p = G.s != null ? progressOn(G, lat, lon, true) : null;
+  if (!p || p.d > settings.thr) p = progressOn(G, lat, lon, false);   // first fix, or lost our place
+  if (p.d > settings.thr) return;
+  G.s = p.s;
+  const total = G.cum[G.cum.length-1];
+  if (G.s > total - 40) {
+    showTurn('■', 'End of route');
+    if (!G.endSaid && sayGuide('You have reached the end of the route.')) G.endSaid = true;
+    return;
+  }
+  G.man.forEach(m => { if (m.s < G.s - 15) m.passed = true; });
+  const i = G.man.findIndex(m => !m.passed);
+  if (i < 0) { showTurn('↑', 'Follow the route'); return; }
+  const m = G.man[i], next = G.man[i+1], d = m.s - G.s;
+  showTurn(ARROWS[m.dir] || '↑', d <= 40 ? cap(phrase(m)) : `${cap(phrase(m))} in ${fmtDist(d)}`);
+  const early = Math.max(150, (speed && isFinite(speed) ? speed : 10) * 12);   // about 12 seconds ahead
+  if (!m.pre && d <= early && d > 80) { if (sayGuide(`In ${sayDist(d)}, ${phrase(m)}.`)) m.pre = true; }
+  if (!m.fin && d <= 40) {
+    const then = next && next.s - m.s < 120 ? `, then ${phrase(next)}` : (m.type === 'turn' || m.type === 'uturn' ? ' now' : '');
+    if (sayGuide(cap(phrase(m)) + then + '.')) { m.fin = true; m.pre = true; if (then.startsWith(',')) { next.pre = true; next.fin = true; } }
+  }
+}
+$('guideToggle').checked = !!settings.guide;
+$('guideToggle').addEventListener('change', () => { settings.guide = $('guideToggle').checked; store.set('rg.settings', settings); });
+
 /* ---------- Drive logic ---------- */
 const S = { on:false, bus:'', cands:[], route:null, joined:false, offRoute:false, overCount:0, underCount:0,
   lastAlert:0, prev:null, heading:null, watch:null, simTimer:null, wake:null };
@@ -637,6 +741,7 @@ function chooseDirection(lat, lon){
   S.cands = S.cands.filter(r => !opposite.has(r) && (dirId == null || r.dir == null || r.dir === dirId)); // keep same-direction variants
   S.dirLocked = true;
   if (S.cands.length === 1) S.route = S.cands[0];
+  S.guide = makeGuide(S.route || along[0].r);   // several same-direction variants: guide along the busiest one
   along.sort((a,b) => (b.r.trips || 0) - (a.r.trips || 0));
   const name = along[0].r.dest ? along[0].r.dest.replace(/\(demo\)/,'').trim() : '';
   $('dirTag').textContent = name ? `Towards ${name}` : 'Direction locked';
@@ -686,6 +791,7 @@ function onFix(lat, lon, acc, speed, heading){
     else if (now - S.lastAlert >= settings.rep*1000) { S.lastAlert = now; offRouteAlert(nb.d, sideOf(lat, lon, nb)); }
   }
   if (S.offRoute) $('detail').textContent = `The route is ${sideOf(lat, lon, nb)}.`;
+  else guide(lat, lon, speed);
 }
 function setView(v){
   const d = $('drive'); d.classList.remove('off','wait');
@@ -705,6 +811,7 @@ function start(bus, sim, cands, chosen){
   $('busTag').textContent = bus; $('sim-tag').hidden = !sim;
   $('dirTag').textContent = S.route ? (S.route.dest ? `Towards ${S.route.dest}` : '') : `Direction: detecting (${cands.length} directions saved)`;
   $('dist').textContent = '— m'; $('detail').textContent = sim ? 'Simulating a drive that starts mid-route…' : 'Waiting for GPS…';
+  S.guide = S.route ? makeGuide(S.route) : null; $('turn').hidden = true;
   show('drive'); setView('wait'); keepAwake();
   if (sim) runSim(chosen || cands[0]);
   else if ('geolocation' in navigator) {
@@ -758,7 +865,7 @@ $('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
 })();
 
 saveRoutes(); show(city ? 'home' : 'city');
-window.__rg = { nearest, onFix, S, start, chainWays, routes: () => routes };
+window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, routes: () => routes };
 })();
 </script>
 </body>

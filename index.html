@@ -1,0 +1,763 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0f2a3d">
+<title>Route Guard</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;900&family=Inter:wght@400;600&display=swap">
+<style>
+/* Three screens: Home (enter bus number), Routes (map editor), Drive (full-screen status for a phone in a pocket) */
+:root{
+  --bg:#f3f6f8; --panel:#ffffff; --ink:#0f2a3d; --muted:#5b6f7d; --line:#d5dee5;
+  --accent:#0a6ebd; --ok:#13804a; --ok-bg:#e3f4ea; --bad:#c62828; --bad-bg:#fde8e8; --warn:#b26a00;
+  --display:"Archivo",system-ui,sans-serif; --body:"Inter",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0b1720; --panel:#12222e; --ink:#e6eef4; --muted:#93a8b6; --line:#24384a;
+  --accent:#4aa8f0; --ok:#3ccf7f; --ok-bg:#0f2e1f; --bad:#ff5a5a; --bad-bg:#3a1212; --warn:#f0a73a; color-scheme:dark}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:15px/1.45 var(--body);-webkit-tap-highlight-color:transparent}
+h1,h2,.big{font-family:var(--display)}
+button,select,input{font:inherit}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:10px;padding:10px 14px;font-weight:600;cursor:pointer}
+.btn:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.go{background:var(--ok);border-color:var(--ok);color:#fff;font-family:var(--display);font-size:22px;padding:18px;width:100%}
+.btn.link{border:none;background:none;color:var(--accent);padding:8px 4px}
+.btn:disabled{opacity:.45}
+header{display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 10px max(16px,env(safe-area-inset-left,0px));background:var(--ink);color:var(--bg)}
+header h1{font-size:20px;margin:0;letter-spacing:.02em}
+header small{opacity:.75}
+header .btn{margin-left:auto;background:transparent;color:var(--bg);border-color:rgba(255,255,255,.35)}
+label{font-size:13px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.05em}
+select,input[type=text],input[type=number]{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:8px;padding:9px 10px;min-width:0}
+.hint{color:var(--muted);font-size:13px;margin:0}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.field{display:grid;gap:4px}
+.warnbox{border-left:4px solid var(--warn);padding:8px 10px;background:var(--bg);font-size:13px;border-radius:6px}
+
+/* Home */
+#home{min-height:100%;display:flex;flex-direction:column}
+.home-body{flex:1;display:grid;align-content:start;gap:18px;max-width:520px;width:100%;margin:0 auto;
+  padding:24px max(16px,env(safe-area-inset-right,0px)) calc(24px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
+#busIn{font-family:var(--display);font-weight:900;font-size:56px;text-align:center;letter-spacing:.04em;padding:10px;border-radius:14px;border:2px solid var(--line);background:var(--panel);text-transform:uppercase;width:100%}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:99px;padding:8px 14px;font-family:var(--display);font-weight:700;cursor:pointer}
+#busIn::placeholder{color:var(--line);font-size:36px;font-weight:700}
+#city{min-height:100%;display:flex;flex-direction:column}
+.city-body{display:grid;gap:18px;max-width:620px;width:100%;margin:0 auto;
+  padding:20px max(16px,env(safe-area-inset-right,0px)) calc(24px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
+.city-body h2{margin:0;font-size:26px;text-wrap:balance}
+.state{display:grid;gap:8px}
+.state h3{margin:0;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em}
+.state .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:8px}
+.citybtn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:10px;padding:14px 12px;text-align:left;font-family:var(--display);font-weight:700;font-size:17px;cursor:pointer}
+.citybtn[aria-pressed="true"]{border-color:var(--accent);box-shadow:inset 0 0 0 2px var(--accent)}
+.citychip{margin-left:auto;background:transparent;color:var(--bg);border:1px solid rgba(255,255,255,.35);border-radius:99px;padding:6px 12px;font-weight:600;cursor:pointer}
+.citychip+.btn{margin-left:0}
+.dirpanel{display:grid;gap:10px}
+.dirpanel h2{margin:0;font-size:30px}
+.dirlist{display:grid;gap:10px}
+.dirbtn{display:grid;gap:2px;text-align:left;border:2px solid var(--line);background:var(--panel);color:var(--ink);border-radius:12px;padding:14px 16px;cursor:pointer}
+.dirbtn:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.dirbtn b{font-family:var(--display);font-size:21px;line-height:1.2}
+.dirbtn span{color:var(--muted);font-size:14px}
+.dirbtn .tag{justify-self:start;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--accent)}
+.dirgroup{font-size:12px;color:var(--muted);font-weight:700;text-transform:uppercase;letter-spacing:.06em;margin:6px 0 -2px}
+.attr{font-size:12px;color:var(--muted);margin:0}
+#homeMsg.info{color:var(--muted)}
+#homeMsg{min-height:1.4em;font-weight:600;color:var(--bad);margin:0}
+
+/* Routes editor */
+#routes{display:flex;flex-direction:column;height:100%}
+#map{flex:1 1 45%;min-height:240px}
+.panel{flex:0 0 auto;max-height:58%;overflow:auto;background:var(--panel);border-top:1px solid var(--line);
+  padding:14px max(16px,env(safe-area-inset-right,0px)) calc(14px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));display:grid;gap:14px}
+.editing #editHint{color:var(--accent);font-weight:600}
+
+/* Drive */
+#drive{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;
+  padding:calc(20px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) calc(20px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));
+  background:var(--ok-bg);transition:background .3s}
+#drive.off{background:var(--bad-bg)}
+#drive.wait{background:var(--bg)}
+#busTag{font-family:var(--display);font-weight:900;font-size:28px;background:var(--ink);color:var(--bg);padding:6px 16px;border-radius:10px}
+#dirTag{font-size:16px;color:var(--muted);margin-top:-8px}
+#status{font-family:var(--display);font-weight:900;font-size:clamp(44px,13vw,96px);line-height:1;margin:0;color:var(--ok)}
+#drive.off #status{color:var(--bad)}
+#drive.wait #status{color:var(--muted);font-size:clamp(32px,9vw,64px)}
+#dist{font-family:var(--display);font-size:clamp(26px,8vw,52px);font-weight:700;font-variant-numeric:tabular-nums}
+#detail{font-size:18px;max-width:32ch}
+.meta{display:flex;gap:16px;flex-wrap:wrap;justify-content:center;color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+#sim-tag{background:var(--warn);color:#fff;font-weight:700;padding:4px 10px;border-radius:99px;font-size:13px}
+.drive-btns{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+#lock{position:fixed;inset:0;z-index:50;display:flex;align-items:flex-end;justify-content:center;
+  padding-bottom:calc(24px + env(safe-area-inset-bottom,0px));touch-action:none;user-select:none;-webkit-user-select:none}
+#lock .pill{background:rgba(15,42,61,.85);color:#fff;padding:12px 18px;border-radius:99px;font-weight:600;font-size:14px;position:relative;overflow:hidden}
+#lock .fill{position:absolute;inset:0;background:rgba(255,255,255,.25);transform:scaleX(0);transform-origin:left}
+@media (prefers-reduced-motion:reduce){#drive{transition:none}}
+</style>
+</head>
+<body>
+
+<!-- CITY: chosen once, remembered until changed -->
+<section id="city" hidden>
+  <header><h1>Route Guard</h1></header>
+  <div class="city-body">
+    <h2>Which city do you drive in?</h2>
+    <p class="hint">The app remembers your city. You can change it later from the top bar.</p>
+    <div id="cityList" style="display:grid;gap:18px"></div>
+  </div>
+</section>
+
+<!-- HOME: driver types bus number -->
+<section id="home" hidden>
+  <header><h1>Route Guard</h1><button class="citychip" id="cityChip" aria-label="Change city">Sydney ▾</button><button class="btn" id="goRoutes">Routes</button></header>
+  <div class="home-body">
+    <div id="busPanel" style="display:grid;gap:18px">
+    <div class="field">
+      <label for="busIn">Bus number</label>
+      <input id="busIn" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="e.g. 333">
+    </div>
+    <div class="chips" id="chips"></div>
+    <p id="homeMsg" role="status"></p>
+    <button class="btn go" id="btnStart">Find route</button>
+    </div>
+    <div id="dirPanel" class="dirpanel" hidden>
+      <h2 id="dirTitle">Bus 333</h2>
+      <p class="hint" id="dirHint">Choose your direction of travel.</p>
+      <div id="dirList" class="dirlist"></div>
+      <button class="btn" id="btnAuto">Not sure? Detect direction automatically</button>
+      <button class="btn link" id="btnBack">← Change bus number</button>
+      <p class="attr" id="attr">Route data © OpenStreetMap contributors</p>
+    </div>
+    <p class="hint">You can start anywhere along the route, including a stop in the middle. The app finds your place on the route and works out your direction once the bus starts moving.</p>
+    <div class="row">
+      <button class="btn" id="btnTestAlert">Test alert (voice + vibration)</button>
+      <button class="btn" id="btnSim">Simulated drive</button>
+    </div>
+    <div class="warnbox" id="envWarn" hidden></div>
+    <p class="hint">Before driving: media volume to maximum, screen on, this page left open. Use Chrome.</p>
+  </div>
+</section>
+
+<!-- ROUTES: create / import / delete routes by bus number -->
+<section id="routes" hidden>
+  <header><h1>Routes</h1><small id="routesCity">Saved by bus number</small><button class="btn" id="goHome">Done</button></header>
+  <div id="map"></div>
+  <div class="panel" id="panel">
+    <div class="field">
+      <label for="routeSel">Saved routes</label>
+      <div class="row">
+        <select id="routeSel" style="flex:1"></select>
+        <button class="btn" id="btnDel">Delete</button>
+      </div>
+      <span class="hint" id="routeInfo"></span>
+    </div>
+    <div class="field">
+      <label>Add a route</label>
+      <div class="grid2">
+        <input type="text" id="newBus" placeholder="Bus number, e.g. 333" autocapitalize="characters" maxlength="8">
+        <input type="text" id="newDest" placeholder="Towards, e.g. City">
+      </div>
+      <p class="hint" id="editHint">Enter the bus number and where it’s heading. Then draw the route on the map or import a file. Add each direction as its own route.</p>
+      <div class="row">
+        <button class="btn" id="btnDraw">Draw on map</button>
+        <label class="btn" for="fileIn" style="text-transform:none;letter-spacing:0;font-size:15px;color:var(--ink)">Import GPX / GeoJSON</label>
+        <input type="file" id="fileIn" accept=".gpx,.geojson,.json,application/gpx+xml,application/json" hidden>
+      </div>
+      <div class="row" id="editRow" hidden>
+        <button class="btn" id="btnUndo">Undo point</button>
+        <button class="btn" id="btnReverse">Add reverse direction too</button>
+        <button class="btn primary" id="btnSave">Save route</button>
+        <button class="btn" id="btnCancel">Cancel</button>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label for="thr">Alert distance (m)</label>
+        <input type="number" id="thr" min="10" max="100" step="5" value="20"></div>
+      <div class="field"><label for="rep">Repeat alert every (s)</label>
+        <input type="number" id="rep" min="10" max="120" step="5" value="20"></div>
+    </div>
+  </div>
+</section>
+
+<!-- DRIVE -->
+<section id="drive" class="wait" hidden>
+  <span id="sim-tag" hidden>SIMULATION</span>
+  <div id="busTag">333</div>
+  <div id="dirTag">Direction: detecting…</div>
+  <p id="status">FINDING ROUTE</p>
+  <div id="dist">— m</div>
+  <div id="detail">Waiting for GPS…</div>
+  <div class="meta"><span id="acc">GPS ± — m</span><span id="spd">— km/h</span></div>
+  <div class="drive-btns">
+    <button class="btn" id="btnLock">Lock screen</button>
+    <button class="btn" id="btnStop">Stop</button>
+  </div>
+</section>
+
+<div id="lock" hidden><div class="pill"><span class="fill" id="lockFill"></span><span style="position:relative">Locked · hold here 3 s to unlock</span></div></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<script>
+(() => {
+'use strict';
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; }catch(e){ return d; } },
+  set(k, v){ try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} }
+};
+const normBus = s => String(s || '').trim().toUpperCase().replace(/\s+/g, '');
+
+/* ---------- Route library: one entry per bus number + direction ---------- */
+const DEMO_PTS = [[-33.8612,151.2096],[-33.8640,151.2078],[-33.8668,151.2071],[-33.8700,151.2068],
+  [-33.8731,151.2067],[-33.8762,151.2063],[-33.8790,151.2058],[-33.8818,151.2052],[-33.8838,151.2049]];
+const DEMO = [
+  {id:'demo-a', city:'sydney', bus:'D1', dest:'Central (demo)', pts:DEMO_PTS},
+  {id:'demo-b', city:'sydney', bus:'D1', dest:'Circular Quay (demo)', pts:DEMO_PTS.slice().reverse()}
+];
+/* Australian cities, grouped by state/territory. Map centre used for the route editor. */
+const CITIES = [
+  ['NSW','sydney','Sydney',-33.8688,151.2093], ['NSW','newcastle','Newcastle',-32.9283,151.7817],
+  ['NSW','centralcoast','Central Coast',-33.4269,151.3417], ['NSW','wollongong','Wollongong',-34.4278,150.8931],
+  ['VIC','melbourne','Melbourne',-37.8136,144.9631], ['VIC','geelong','Geelong',-38.1499,144.3617],
+  ['VIC','ballarat','Ballarat',-37.5622,143.8503], ['VIC','bendigo','Bendigo',-36.7570,144.2794],
+  ['QLD','brisbane','Brisbane',-27.4698,153.0251], ['QLD','goldcoast','Gold Coast',-28.0167,153.4000],
+  ['QLD','sunshinecoast','Sunshine Coast',-26.6500,153.0667], ['QLD','toowoomba','Toowoomba',-27.5606,151.9539],
+  ['QLD','cairns','Cairns',-16.9186,145.7781], ['QLD','townsville','Townsville',-19.2590,146.8169],
+  ['SA','adelaide','Adelaide',-34.9285,138.6007],
+  ['WA','perth','Perth',-31.9505,115.8605],
+  ['ACT','canberra','Canberra',-35.2809,149.1300],
+  ['TAS','hobart','Hobart',-42.8821,147.3272], ['TAS','launceston','Launceston',-41.4332,147.1441],
+  ['NT','darwin','Darwin',-12.4634,130.8456], ['NT','alicesprings','Alice Springs',-23.6980,133.8807]
+].map(([state,id,name,lat,lon]) => ({state,id,name,lat,lon}));
+const STATE_NAMES = {NSW:'New South Wales',VIC:'Victoria',QLD:'Queensland',SA:'South Australia',WA:'Western Australia',ACT:'Australian Capital Territory',TAS:'Tasmania',NT:'Northern Territory'};
+let city = CITIES.find(c => c.id === store.get('rg.city', '')) || null;
+const cityRoutes = () => city ? routes.filter(r => r.city === city.id) : [];
+let routes = store.get('rg.routes2', null);
+if (!Array.isArray(routes) || !routes.length) {
+  // migrate v1 routes (no bus number) if present
+  const old = store.get('rg.routes', []);
+  routes = DEMO.concat((old || []).filter(r => r.id !== 'demo' && r.pts && r.pts.length > 1)
+    .map(r => ({id:r.id, bus: normBus(r.name).slice(0,8) || 'R', dest: r.name, pts: r.pts})));
+}
+routes.forEach(r => { if (!r.city) r.city = 'sydney'; });
+const saveRoutes = () => store.set('rg.routes2', routes);
+const settings = Object.assign({thr:20, rep:20}, store.get('rg.settings', {}));
+$('thr').value = settings.thr; $('rep').value = settings.rep;
+['thr','rep'].forEach(k => $(k).addEventListener('change', () => {
+  const v = Number($(k).value);
+  settings[k] = Math.min(Number($(k).max), Math.max(Number($(k).min), v || settings[k]));
+  $(k).value = settings[k]; store.set('rg.settings', settings);
+}));
+
+/* ---------- Geometry ---------- */
+const R = 6371000, rad = d => d*Math.PI/180, deg = r => r*180/Math.PI;
+function proj(lat0){ const k = Math.cos(rad(lat0)); return (lat,lon) => [rad(lon)*R*k, rad(lat)*R]; }
+function bearing(a1,o1,a2,o2){
+  const y = Math.sin(rad(o2-o1))*Math.cos(rad(a2));
+  const x = Math.cos(rad(a1))*Math.sin(rad(a2)) - Math.sin(rad(a1))*Math.cos(rad(a2))*Math.cos(rad(o2-o1));
+  return (deg(Math.atan2(y,x))+360)%360;
+}
+function dist(a1,o1,a2,o2){ const P = proj(a1); const [x1,y1]=P(a1,o1),[x2,y2]=P(a2,o2); return Math.hypot(x2-x1,y2-y1); }
+function routeLen(pts){ let s=0; for(let i=1;i<pts.length;i++) s+=dist(pts[i-1][0],pts[i-1][1],pts[i][0],pts[i][1]); return s; }
+const angDiff = (a,b) => Math.abs(((a - b + 540) % 360) - 180);
+/* nearest point on the whole route — so the bus can join at any stop, not only the first */
+function nearest(pts, lat, lon){
+  const P = proj(lat); const [px,py] = P(lat,lon);
+  let best = {d:Infinity};
+  for (let i=0;i<pts.length-1;i++){
+    const [ax,ay] = P(pts[i][0],pts[i][1]), [bx,by] = P(pts[i+1][0],pts[i+1][1]);
+    const dx=bx-ax, dy=by-ay, L2 = dx*dx+dy*dy;
+    let t = L2 ? ((px-ax)*dx+(py-ay)*dy)/L2 : 0; t = Math.max(0,Math.min(1,t));
+    const cx=ax+t*dx, cy=ay+t*dy, d=Math.hypot(px-cx,py-cy);
+    if (d < best.d) best = {d, i, t, lat: pts[i][0]+t*(pts[i+1][0]-pts[i][0]), lon: pts[i][1]+t*(pts[i+1][1]-pts[i][1])};
+  }
+  return best;
+}
+/* direction of travel of the route at the nearest point; considers segments within 30 m to handle loops/overlaps */
+function routeAligned(pts, lat, lon, heading, thr){
+  const P = proj(lat); const [px,py] = P(lat,lon); let bestAng = 180;
+  for (let i=0;i<pts.length-1;i++){
+    const [ax,ay] = P(pts[i][0],pts[i][1]), [bx,by] = P(pts[i+1][0],pts[i+1][1]);
+    const dx=bx-ax, dy=by-ay, L2=dx*dx+dy*dy; if (!L2) continue;
+    let t=((px-ax)*dx+(py-ay)*dy)/L2; t=Math.max(0,Math.min(1,t));
+    if (Math.hypot(px-(ax+t*dx), py-(ay+t*dy)) > thr) continue;
+    bestAng = Math.min(bestAng, angDiff(bearing(pts[i][0],pts[i][1],pts[i+1][0],pts[i+1][1]), heading));
+  }
+  return bestAng;
+}
+
+/* ---------- Screens ---------- */
+let map = null, routeLine, editLine;
+function show(name){
+  ['city','home','routes','drive'].forEach(s => $(s).hidden = s !== name);
+  if (name === 'routes') { initMap(); fillSelect(); setTimeout(() => map && map.invalidateSize(), 50); showSelected(); }
+  if (name === 'home') { renderChips(); $('cityChip').textContent = city.name + ' ▾'; }
+  if (name === 'city') renderCities();
+}
+function renderCities(){
+  const box = $('cityList'); box.innerHTML = '';
+  Object.keys(STATE_NAMES).forEach(st => {
+    const g = document.createElement('div'); g.className = 'state';
+    const h = document.createElement('h3'); h.textContent = STATE_NAMES[st]; g.appendChild(h);
+    const list = document.createElement('div'); list.className = 'list';
+    CITIES.filter(c => c.state === st).forEach(c => {
+      const b = document.createElement('button'); b.className = 'citybtn'; b.textContent = c.name;
+      b.setAttribute('aria-pressed', city && city.id === c.id ? 'true' : 'false');
+      b.addEventListener('click', () => selectCity(c)); list.appendChild(b);
+    });
+    g.appendChild(list); box.appendChild(g);
+  });
+}
+function selectCity(c){
+  if (!city || city.id !== c.id) $('busIn').value = '';
+  city = c; store.set('rg.city', c.id); setMsg(''); resetHome();
+  if (map) map.setView([c.lat, c.lon], 13);
+  show('home');
+}
+$('cityChip').addEventListener('click', () => show('city'));
+$('goRoutes').addEventListener('click', () => show('routes'));
+$('goHome').addEventListener('click', () => { setEditing(false); show('home'); });
+
+/* ---------- Home ---------- */
+$('busIn').value = store.get('rg.lastBus', '');
+function busList(){ return [...new Set(cityRoutes().map(r => r.bus))].sort((a,b) => a.localeCompare(b, undefined, {numeric:true})); }
+function renderChips(){
+  const c = $('chips'); c.innerHTML = '';
+  busList().forEach(b => { const el = document.createElement('button'); el.className = 'chip'; el.textContent = b;
+    el.addEventListener('click', () => { $('busIn').value = b; $('homeMsg').textContent = ''; }); c.appendChild(el); });
+}
+$('busIn').addEventListener('input', () => { $('homeMsg').textContent = ''; });
+$('busIn').addEventListener('keydown', e => { if (e.key === 'Enter') $('btnStart').click(); });
+
+/* ---------- Online route lookup (OpenStreetMap bus routes via Overpass API) ---------- */
+const OVERPASS = ['https://overpass-api.de/api/interpreter',
+  'https://overpass.kumi.systems/api/interpreter',
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter'];
+const CITY_SPAN = {sydney:0.8, melbourne:0.8, brisbane:0.7, perth:0.7, adelaide:0.5, goldcoast:0.5};
+const CACHE_FRESH_MS = 24*3600*1000;
+async function fetchOsm(bus){
+  const d = CITY_SPAN[city.id] || 0.45;
+  const bbox = [city.lat-d, city.lon-d*1.2, city.lat+d, city.lon+d*1.2].map(x => x.toFixed(4)).join(',');
+  const ref = bus.replace(/[^A-Z0-9]/gi, '');
+  const q = `[out:json][timeout:40];relation["type"="route"]["route"="bus"]["ref"~"^${ref}$",i](${bbox});out body geom;`;
+  let lastErr = null;
+  for (const url of OVERPASS) {
+    const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 45000);
+    try {
+      const res = await fetch(url, {method:'POST', body:'data=' + encodeURIComponent(q),
+        headers:{'Content-Type':'application/x-www-form-urlencoded'}, signal: ctl.signal});
+      if (!res.ok) throw new Error('server ' + res.status);
+      const j = await res.json(); return j.elements || [];
+    } catch (e) { lastErr = e; } finally { clearTimeout(timer); }
+  }
+  throw lastErr || new Error('no server');
+}
+const pd = (a, b) => dist(a[0], a[1], b[0], b[1]);
+/* Join the route's road segments end-to-end into one line in driving order (segments may be stored reversed). */
+function chainWays(ways){
+  ways = ways.filter(w => w.length > 1);
+  if (!ways.length) return [];
+  let line = ways[0].slice();
+  if (ways.length > 1) {
+    const n = ways[1], near = p => Math.min(pd(p, n[0]), pd(p, n[n.length-1]));
+    if (near(line[0]) < near(line[line.length-1])) line.reverse();
+  }
+  for (let i = 1; i < ways.length; i++) {
+    const w = ways[i], end = line[line.length-1];
+    let seg;
+    if (pd(w[0], w[w.length-1]) < 1) {            // closed way (roundabout): start from the point nearest our end
+      let k = 0, best = Infinity; w.forEach((p, j) => { const dd = pd(end, p); if (dd < best) { best = dd; k = j; } });
+      seg = w.slice(k).concat(w.slice(1, k+1));
+    } else seg = pd(end, w[w.length-1]) < pd(end, w[0]) ? w.slice().reverse() : w;
+    if (pd(end, seg[0]) < 1) seg = seg.slice(1);
+    line = line.concat(seg);
+  }
+  return line;
+}
+function buildRoutes(elements, bus){
+  return elements.filter(e => e.type === 'relation' && Array.isArray(e.members)).map(rel => {
+    const ways = rel.members
+      .filter(m => m.type === 'way' && Array.isArray(m.geometry) && !/platform|stop/.test(m.role || ''))
+      .map(m => m.geometry.filter(g => g && isFinite(g.lat)).map(g => [+g.lat.toFixed(6), +g.lon.toFixed(6)]));
+    const t = rel.tags || {};
+    return {id:'osm' + rel.id, city: city.id, bus, src:'osm', dest: t.to || t.name || 'Unknown destination',
+      from: t.from || '', pts: chainWays(ways)};
+  }).filter(r => r.pts.length > 1);
+}
+/* ---------- Official timetable data (built daily from Transport for NSW GTFS, see scripts/build_nsw.py) ---------- */
+const OFFICIAL = {sydney:'nsw', newcastle:'nsw', centralcoast:'nsw', wollongong:'nsw'};
+const OFFICIAL_NAME = {nsw:'Transport for NSW'};
+const safeBus = b => b.replace(/[^A-Z0-9]/g, '_');
+function decodePoly(str){
+  const pts = []; let i = 0, lat = 0, lon = 0;
+  while (i < str.length) {
+    for (const k of [0, 1]) {
+      let shift = 0, res = 0, b;
+      do { b = str.charCodeAt(i++) - 63; res |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+      const v = (res & 1) ? ~(res >> 1) : (res >> 1);
+      if (k === 0) lat += v; else lon += v;
+    }
+    pts.push([lat / 1e5, lon / 1e5]);
+  }
+  return pts;
+}
+async function fetchOfficial(bus){
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const res = await fetch(`data/${OFFICIAL[city.id]}/${city.id}/${safeBus(bus)}.json`, {cache:'no-cache', signal: ctl.signal});
+    if (res.status === 404) return [];
+    if (!res.ok) throw new Error('server ' + res.status);
+    const j = await res.json();
+    return (j.directions || []).map(v => ({id: v.id, city: city.id, bus, src:'official', dest: v.headsign, from:'',
+      desc: v.desc, main: v.main, dir: v.dir, trips: v.trips, pts: decodePoly(v.poly)})).filter(r => r.pts.length > 1);
+  } finally { clearTimeout(timer); }
+}
+let findMode = 'drive', found = [];
+function resetHome(){ $('busPanel').hidden = false; $('dirPanel').hidden = true; $('btnStart').disabled = false; $('btnSim').disabled = false; }
+function setMsg(text, info){ $('homeMsg').textContent = text; $('homeMsg').classList.toggle('info', !!info); }
+async function findRoute(mode){
+  const bus = normBus($('busIn').value);
+  if (!bus) { setMsg('Enter a bus number.'); $('busIn').focus(); return; }
+  findMode = mode; unlockAudio();
+  const official = OFFICIAL[city.id];
+  const key = `rg.${official ? 'off' : 'osm'}.${city.id}.${bus}`, cached = store.get(key, null);
+  let osm = [], note = '';
+  if (cached && Date.now() - cached.t < CACHE_FRESH_MS) osm = cached.routes;
+  else {
+    setMsg(`Loading route ${bus} for ${city.name}…`, true); $('btnStart').disabled = true; $('btnSim').disabled = true;
+    try {
+      osm = official ? await fetchOfficial(bus) : buildRoutes(await fetchOsm(bus), bus);
+      if (osm.length) store.set(key, {t: Date.now(), routes: osm});
+    }
+    catch (e) {
+      if (cached) { osm = cached.routes; note = `Offline: using the copy saved on ${new Date(cached.t).toLocaleDateString('en-AU')}.`; }
+      else note = 'Could not reach the route server. Check the internet connection and try again.';
+    }
+    $('btnStart').disabled = false; $('btnSim').disabled = false;
+  }
+  const all = osm.concat(cityRoutes().filter(r => r.bus === bus));
+  if (!all.length) { setMsg(note || `No bus ${bus} found in ${city.name}${official ? ' timetables' : ''}. Check the number, or add the route under Routes.`); return; }
+  $('attr').textContent = official ? `Route data: ${OFFICIAL_NAME[official]} timetables (CC BY 4.0)` : 'Route data © OpenStreetMap contributors';
+  store.set('rg.lastBus', bus); setMsg(note, true); found = all;
+  $('dirTitle').textContent = `Bus ${bus}`;
+  $('dirHint').textContent = mode === 'sim' ? 'Choose a direction to simulate.' : 'Choose your direction of travel.';
+  const list = $('dirList'); list.innerHTML = '';
+  let lastDesc = null;
+  all.forEach(r => {
+    if (r.src === 'official' && r.desc !== lastDesc) {
+      const g = document.createElement('div'); g.className = 'dirgroup'; g.textContent = r.desc; list.appendChild(g); lastDesc = r.desc;
+    }
+    const b = document.createElement('button'); b.className = 'dirbtn';
+    const t = document.createElement('b'); t.textContent = 'To ' + r.dest.replace(/^To\s+/i, '');
+    const sub = document.createElement('span');
+    sub.textContent = [r.from && 'from ' + r.from, (routeLen(r.pts)/1000).toFixed(1) + ' km',
+      r.src === 'manual' || !r.src ? 'saved route' : ''].filter(Boolean).join(' · ');
+    b.append(t);
+    if (r.src === 'official' && !r.main) { const tg = document.createElement('span'); tg.className = 'tag'; tg.textContent = 'Short / variant trip'; b.append(tg); }
+    b.append(sub); b.addEventListener('click', () => start(bus, findMode === 'sim', all, r)); list.appendChild(b);
+  });
+  $('btnAuto').hidden = all.length < 2;
+  $('busPanel').hidden = true; $('dirPanel').hidden = false;
+}
+$('btnAuto').addEventListener('click', () => start(normBus($('busIn').value), findMode === 'sim', found, null));
+$('btnBack').addEventListener('click', () => { resetHome(); setMsg(''); });
+
+/* ---------- Routes editor ---------- */
+let editPts = null, addReverse = false;
+function initMap(){
+  if (map || !window.L) return;
+  map = L.map('map').setView([city.lat, city.lon], 13);
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(map);
+  routeLine = L.polyline([], {color:'#0a6ebd', weight:6, opacity:.85}).addTo(map);
+  editLine = L.polyline([], {color:'#b26a00', weight:5, dashArray:'8 6'}).addTo(map);
+  map.on('click', e => { if (!editPts) return; editPts.push([+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)]); editLine.setLatLngs(editPts); });
+  fillSelect();
+}
+const label = r => `${r.bus} → ${r.dest || '(no direction name)'}`;
+function fillSelect(){
+  const sel = $('routeSel'), keep = sel.value; sel.innerHTML = '';
+  cityRoutes().sort((a,b) => a.bus.localeCompare(b.bus, undefined, {numeric:true})).forEach(r => {
+    const o = document.createElement('option'); o.value = r.id; o.textContent = label(r); sel.appendChild(o); });
+  if (cityRoutes().some(r => r.id === keep)) sel.value = keep;
+  $('routesCity').textContent = `${city.name} · saved by bus number`;
+}
+function showSelected(){
+  if (!map) return;
+  const r = cityRoutes().find(x => x.id === $('routeSel').value);
+  if (!r) { routeLine.setLatLngs([]); map.setView([city.lat, city.lon], 13); $('routeInfo').textContent = `No routes saved for ${city.name} yet.`; return; }
+  routeLine.setLatLngs(r.pts); map.fitBounds(routeLine.getBounds(), {padding:[24,24]});
+  $('routeInfo').textContent = `${r.pts.length} points · ${(routeLen(r.pts)/1000).toFixed(2)} km`;
+}
+$('routeSel').addEventListener('change', showSelected);
+$('btnDel').addEventListener('click', () => {
+  const r = routes.find(x => x.id === $('routeSel').value); if (!r) return;
+  if ($('btnDel').dataset.confirm !== '1') { $('btnDel').dataset.confirm = '1'; $('btnDel').textContent = 'Tap again to delete';
+    setTimeout(() => { $('btnDel').dataset.confirm = ''; $('btnDel').textContent = 'Delete'; }, 3000); return; }
+  routes = routes.filter(x => x !== r); saveRoutes(); $('btnDel').dataset.confirm = ''; $('btnDel').textContent = 'Delete';
+  fillSelect(); showSelected();
+});
+function needBus(){
+  const b = normBus($('newBus').value);
+  if (!b) { $('editHint').textContent = 'Enter the bus number first.'; $('newBus').focus(); }
+  return b;
+}
+function setEditing(on){
+  editPts = on ? [] : null; addReverse = false; $('btnReverse').textContent = 'Add reverse direction too';
+  if (editLine) editLine.setLatLngs([]);
+  $('editRow').hidden = !on; $('routes').classList.toggle('editing', on);
+  $('editHint').textContent = on ? 'Tap the map along the route in driving order. Add a point at every turn.'
+    : 'Enter the bus number and where it’s heading. Then draw the route on the map or import a file. Add each direction as its own route.';
+}
+$('btnDraw').addEventListener('click', () => { if (needBus()) setEditing(true); });
+$('btnCancel').addEventListener('click', () => setEditing(false));
+$('btnUndo').addEventListener('click', () => { if (editPts){ editPts.pop(); editLine.setLatLngs(editPts); } });
+$('btnReverse').addEventListener('click', () => { addReverse = !addReverse; $('btnReverse').textContent = addReverse ? '✓ Reverse direction will be added' : 'Add reverse direction too'; });
+function addRoute(bus, dest, pts, reverse){
+  const r = {id:'r'+Date.now(), city: city.id, bus, dest: dest || '', pts};
+  routes.push(r);
+  if (reverse) routes.push({id:'r'+Date.now()+'b', city: city.id, bus, dest: 'Return' + (dest ? ' (from ' + dest + ')' : ''), pts: pts.slice().reverse()});
+  saveRoutes(); fillSelect(); $('routeSel').value = r.id; showSelected();
+  $('newBus').value = ''; $('newDest').value = '';
+}
+$('btnSave').addEventListener('click', () => {
+  const bus = needBus(); if (!bus) return;
+  if (!editPts || editPts.length < 2) { $('editHint').textContent = 'Add at least 2 points first.'; return; }
+  const pts = editPts, rev = addReverse; setEditing(false);
+  addRoute(bus, $('newDest').value.trim(), pts, rev);
+});
+$('fileIn').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const bus = needBus(); if (!bus) return;
+  try {
+    const txt = await f.text(); let pts = [];
+    if (/^\s*</.test(txt)) {
+      const doc = new DOMParser().parseFromString(txt, 'application/xml');
+      doc.querySelectorAll('trkpt, rtept').forEach(n => pts.push([+n.getAttribute('lat'), +n.getAttribute('lon')]));
+    } else {
+      const walk = g => {
+        if (!g) return;
+        if (g.type === 'FeatureCollection') g.features.forEach(ft => walk(ft.geometry));
+        else if (g.type === 'Feature') walk(g.geometry);
+        else if (g.type === 'LineString') g.coordinates.forEach(c => pts.push([c[1], c[0]]));
+        else if (g.type === 'MultiLineString') g.coordinates.flat().forEach(c => pts.push([c[1], c[0]]));
+      }; walk(JSON.parse(txt));
+    }
+    pts = pts.filter(p => isFinite(p[0]) && isFinite(p[1]));
+    if (pts.length < 2) throw new Error('no route line found in this file');
+    addRoute(bus, $('newDest').value.trim() || f.name.replace(/\.[^.]+$/, ''), pts, false);
+  } catch (err) { $('editHint').textContent = 'Could not read file: ' + err.message; }
+});
+
+/* ---------- Alerts ---------- */
+let audioCtx = null, voice = null;
+function pickVoice(){
+  const vs = speechSynthesis.getVoices();
+  voice = vs.find(v => /en[-_]AU/i.test(v.lang)) || vs.find(v => /en[-_]GB/i.test(v.lang)) || vs.find(v => /^en/i.test(v.lang)) || null;
+}
+if ('speechSynthesis' in window) { try { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; } catch(e){} }
+function unlockAudio(){ try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch(e){} }
+function beep(times = 3){
+  if (!audioCtx) return 0;
+  const t0 = audioCtx.currentTime;
+  for (let i=0;i<times;i++){
+    const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+    o.type = 'square'; o.frequency.value = 1100;
+    g.gain.setValueAtTime(0.0001, t0+i*0.35); g.gain.exponentialRampToValueAtTime(0.9, t0+i*0.35+0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0+i*0.35+0.25);
+    o.connect(g).connect(audioCtx.destination); o.start(t0+i*0.35); o.stop(t0+i*0.35+0.27);
+  }
+  return times*350;
+}
+function say(text, delay = 0){
+  if (!('speechSynthesis' in window)) return;
+  setTimeout(() => {
+    try {
+      speechSynthesis.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      if (voice) u.voice = voice; u.lang = voice ? voice.lang : 'en-AU';
+      u.volume = 1; u.rate = 0.95; u.pitch = 1;
+      speechSynthesis.speak(u);
+    } catch(e) {}
+  }, delay);
+}
+const BUZZ5 = [700,300,700,300,700,300,700,300,700];
+function vibrate(p){ try { return navigator.vibrate ? navigator.vibrate(p) : false; } catch(e){ return false; } }
+function offRouteAlert(d, side){
+  vibrate(BUZZ5);
+  const wait = beep(3);
+  say(`Warning. Off route. You are ${Math.round(d)} metres off the route. The route is ${side}.`, wait + 100);
+}
+function backOnRouteAlert(){ vibrate([200,150,200]); say('Back on route.'); }
+(function envCheck(){
+  const msgs = [];
+  if (!('vibrate' in navigator)) msgs.push('This browser cannot vibrate (iPhones block it). Voice alerts still work.');
+  if (!('geolocation' in navigator)) msgs.push('This browser has no GPS access.');
+  if (!window.isSecureContext) msgs.push('GPS needs a secure (https) address. Open this app from its https link.');
+  if (!('speechSynthesis' in window)) msgs.push('This browser cannot speak. Use Chrome on Android.');
+  if (msgs.length){ $('envWarn').hidden = false; $('envWarn').textContent = msgs.join(' '); }
+})();
+$('btnTestAlert').addEventListener('click', () => { unlockAudio(); offRouteAlert(35, 'on your left'); });
+
+/* ---------- Drive logic ---------- */
+const S = { on:false, bus:'', cands:[], route:null, joined:false, offRoute:false, overCount:0, underCount:0,
+  lastAlert:0, prev:null, heading:null, watch:null, simTimer:null, wake:null };
+const CONFIRM_FIXES = 2;  // consecutive GPS fixes needed before changing state
+const MAX_ACC = 35;       // ignore fixes worse than ±35 m
+
+function sideOf(lat, lon, nb){
+  const b = bearing(lat, lon, nb.lat, nb.lon);
+  if (S.heading == null) return 'to the ' + ['north','north-east','east','south-east','south','south-west','west','north-west'][Math.round(b/45)%8];
+  const rel = ((b - S.heading + 540) % 360) - 180;
+  if (Math.abs(rel) <= 35) return 'ahead of you';
+  if (Math.abs(rel) >= 145) return 'behind you';
+  return rel > 0 ? 'on your right' : 'on your left';
+}
+/* Pick the direction (route variant) for this bus number once the bus is moving along it. */
+function chooseDirection(lat, lon){
+  if (S.route || S.dirLocked || S.heading == null) return;
+  const thr = settings.thr;
+  const scored = S.cands.map(r => ({r, d: nearest(r.pts, lat, lon).d, ang: routeAligned(r.pts, lat, lon, S.heading, thr)}))
+    .filter(x => x.d <= thr);
+  if (!scored.length) return;
+  if (scored.some(x => x.ang > 45 && x.ang < 135)) return;          // ambiguous (e.g. at a corner): wait
+  const along = scored.filter(x => x.ang <= 45);
+  if (!along.length) return;
+  const opposite = new Set(scored.filter(x => x.ang >= 135).map(x => x.r));
+  const dirId = along[0].r.dir;
+  S.cands = S.cands.filter(r => !opposite.has(r) && (dirId == null || r.dir == null || r.dir === dirId)); // keep same-direction variants
+  S.dirLocked = true;
+  if (S.cands.length === 1) S.route = S.cands[0];
+  along.sort((a,b) => (b.r.trips || 0) - (a.r.trips || 0));
+  const name = along[0].r.dest ? along[0].r.dest.replace(/\(demo\)/,'').trim() : '';
+  $('dirTag').textContent = name ? `Towards ${name}` : 'Direction locked';
+  say(`Bus ${S.bus}${name ? ', towards ' + name : ''}. Route confirmed.`);
+}
+/* Distance to route: the locked direction if known, otherwise the closest of all directions for this bus. */
+function routeDistance(lat, lon){
+  const list = S.route ? [S.route] : S.cands;
+  let best = null;
+  list.forEach(r => { const nb = nearest(r.pts, lat, lon); if (!best || nb.d < best.d) best = nb; });
+  return best;
+}
+function onFix(lat, lon, acc, speed, heading){
+  const thr = settings.thr;
+  $('acc').textContent = `GPS ± ${Math.round(acc)} m`;
+  $('spd').textContent = speed != null && isFinite(speed) ? `${Math.round(speed*3.6)} km/h` : '— km/h';
+  if (heading != null && isFinite(heading) && speed > 1.5) S.heading = heading;
+  else if (S.prev && dist(S.prev[0], S.prev[1], lat, lon) > 8) S.heading = bearing(S.prev[0], S.prev[1], lat, lon);
+  if (!S.prev || dist(S.prev[0], S.prev[1], lat, lon) > 8) S.prev = [lat, lon];
+
+  if (acc > MAX_ACC) { $('detail').textContent = 'Weak GPS signal. Alerts paused until it improves.'; return; }
+  const nb = routeDistance(lat, lon);
+  $('dist').textContent = `${Math.round(nb.d)} m from route`;
+
+  if (nb.d > thr) { S.overCount++; S.underCount = 0; }
+  else if (nb.d < thr * 0.75) { S.underCount++; S.overCount = 0; }
+
+  // Not yet on the route (e.g. still at the depot): show distance, no alarm.
+  if (!S.joined) {
+    if (S.underCount >= 1) {
+      S.joined = true; setView('on'); vibrate(150);
+      say(`Bus ${S.bus}. On route.`);
+    } else {
+      setView('wait'); $('status').textContent = 'NOT ON ROUTE YET';
+      $('detail').textContent = `Drive to the route of bus ${S.bus}. Alerts start once you join it.`;
+      return;
+    }
+  }
+  chooseDirection(lat, lon);
+
+  const now = Date.now();
+  if (!S.offRoute && S.overCount >= CONFIRM_FIXES) {
+    S.offRoute = true; S.lastAlert = now; setView('off');
+    offRouteAlert(nb.d, sideOf(lat, lon, nb));
+  } else if (S.offRoute) {
+    if (S.underCount >= CONFIRM_FIXES) { S.offRoute = false; setView('on'); backOnRouteAlert(); }
+    else if (now - S.lastAlert >= settings.rep*1000) { S.lastAlert = now; offRouteAlert(nb.d, sideOf(lat, lon, nb)); }
+  }
+  if (S.offRoute) $('detail').textContent = `The route is ${sideOf(lat, lon, nb)}.`;
+}
+function setView(v){
+  const d = $('drive'); d.classList.remove('off','wait');
+  if (v === 'off') { d.classList.add('off'); $('status').textContent = 'OFF ROUTE'; }
+  else if (v === 'on') { $('status').textContent = 'ON ROUTE'; $('detail').textContent = 'You are on the route.'; }
+  else { d.classList.add('wait'); $('status').textContent = 'FINDING ROUTE'; }
+}
+async function keepAwake(){ try { if ('wakeLock' in navigator) S.wake = await navigator.wakeLock.request('screen'); } catch(e){} }
+document.addEventListener('visibilitychange', () => { if (S.on && document.visibilityState === 'visible') keepAwake(); });
+
+function start(bus, sim, cands, chosen){
+  if (!cands || !cands.length) return;
+  unlockAudio(); vibrate(100);
+  say(sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
+  Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen, joined:false, offRoute:false,
+    overCount:0, underCount:0, lastAlert:0, prev:null, heading:null});
+  $('busTag').textContent = bus; $('sim-tag').hidden = !sim;
+  $('dirTag').textContent = S.route ? (S.route.dest ? `Towards ${S.route.dest}` : '') : `Direction: detecting (${cands.length} directions saved)`;
+  $('dist').textContent = '— m'; $('detail').textContent = sim ? 'Simulating a drive that starts mid-route…' : 'Waiting for GPS…';
+  show('drive'); setView('wait'); keepAwake();
+  if (sim) runSim(chosen || cands[0]);
+  else if ('geolocation' in navigator) {
+    S.watch = navigator.geolocation.watchPosition(
+      p => onFix(p.coords.latitude, p.coords.longitude, p.coords.accuracy, p.coords.speed, p.coords.heading),
+      err => { $('detail').textContent = err.code === 1 ? 'Location permission denied. Allow location for this site in Chrome settings.' : 'GPS error: ' + err.message; },
+      {enableHighAccuracy:true, maximumAge:0, timeout:15000});
+  }
+}
+function stop(){
+  S.on = false;
+  if (S.watch != null) navigator.geolocation.clearWatch(S.watch); S.watch = null;
+  clearInterval(S.simTimer); S.simTimer = null;
+  try { S.wake && S.wake.release(); } catch(e){} S.wake = null;
+  try { speechSynthesis.cancel(); } catch(e){} vibrate(0);
+  $('lock').hidden = true; resetHome(); show('home');
+}
+$('btnStart').addEventListener('click', () => findRoute('drive'));
+$('btnSim').addEventListener('click', () => { if (!normBus($('busIn').value) && busList()[0]) $('busIn').value = busList()[0]; findRoute('sim'); });
+$('btnStop').addEventListener('click', stop);
+
+/* Simulation: starts at 30% along the route (a middle stop), detours 45 m sideways between 55% and 70%. */
+function runSim(route){
+  const pts = route.pts, total = routeLen(pts), v = 10; let s = total * 0.3;
+  const P = proj(pts[0][0]), k = Math.cos(rad(pts[0][0]));
+  const cum = [0]; for (let i=1;i<pts.length;i++) cum.push(cum[i-1] + dist(pts[i-1][0],pts[i-1][1],pts[i][0],pts[i][1]));
+  S.simTimer = setInterval(() => {
+    s += v; if (s >= total) { clearInterval(S.simTimer); $('detail').textContent = 'Simulation finished. Tap Stop.'; return; }
+    let i = cum.findIndex(c => c > s) - 1; if (i < 0) i = pts.length - 2;
+    const t = (s - cum[i]) / (cum[i+1] - cum[i] || 1);
+    const lat = pts[i][0] + t*(pts[i+1][0]-pts[i][0]), lon = pts[i][1] + t*(pts[i+1][1]-pts[i][1]);
+    const f = s/total; let off = 0;
+    if (f > 0.55 && f < 0.7) off = 45 * Math.sin(Math.PI * (f-0.55)/0.15);
+    const [ax,ay] = P(pts[i][0],pts[i][1]), [bx,by] = P(pts[i+1][0],pts[i+1][1]);
+    const L = Math.hypot(bx-ax, by-ay) || 1, nx = (by-ay)/L, ny = -(bx-ax)/L;
+    onFix(lat + deg((ny*off)/R), lon + deg((nx*off)/(R*k)), 6, v, null);
+  }, 1000);
+}
+
+/* Touch lock for pocket use: hold 3 s to unlock */
+$('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
+(function lockHold(){
+  let t0 = 0, raf = 0; const fill = $('lockFill'), pill = $('lock').querySelector('.pill');
+  const down = e => { e.preventDefault(); t0 = performance.now(); const tick = () => {
+      const p = Math.min(1, (performance.now()-t0)/3000); fill.style.transform = `scaleX(${p})`;
+      if (p >= 1) { $('lock').hidden = true; fill.style.transform = 'scaleX(0)'; return; }
+      raf = requestAnimationFrame(tick); }; raf = requestAnimationFrame(tick); };
+  const up = () => { cancelAnimationFrame(raf); fill.style.transform = 'scaleX(0)'; };
+  pill.addEventListener('pointerdown', down); ['pointerup','pointercancel','pointerleave'].forEach(ev => pill.addEventListener(ev, up));
+  $('lock').addEventListener('contextmenu', e => e.preventDefault());
+})();
+
+saveRoutes(); show(city ? 'home' : 'city');
+window.__rg = { nearest, onFix, S, start, chainWays, routes: () => routes };
+})();
+</script>
+</body>
+</html>

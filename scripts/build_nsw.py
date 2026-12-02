@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Build per-route JSON files from the Transport for NSW bus GTFS feed.
+
+Usage: python3 scripts/build_nsw.py buses.zip site/data
+
+Writes  site/data/nsw/<city>/<BUS>.json  (one file per bus number per city)
+and     site/data/nsw/<city>/index.json  (list of bus numbers in that city).
+Each route file lists the directions/variants of that bus number with the
+shape encoded as a Google polyline (precision 5, about 1 m).
+"""
+import csv, io, json, math, os, re, sys, zipfile, collections, datetime
+
+# NSW cities offered in the app: (id, lat, lon, max distance in km from centre)
+CITIES = [("sydney", -33.8688, 151.2093, 75), ("newcastle", -32.9283, 151.7817, 55),
+          ("centralcoast", -33.4269, 151.3417, 40), ("wollongong", -34.4278, 150.8931, 45)]
+MIN_SHARE = 0.02   # keep variants that run at least 2% of the bus number's trips
+MAX_VARIANTS = 8
+
+def safe(bus):
+    return re.sub(r"[^A-Z0-9]", "_", re.sub(r"\s+", "", bus.upper()))
+
+def km(a1, o1, a2, o2):
+    k = math.cos(math.radians((a1 + a2) / 2))
+    return math.hypot((a1 - a2) * 111.32, (o1 - o2) * 111.32 * k)
+
+def encode(points):
+    out, plat, plon = [], 0, 0
+    for lat, lon in points:
+        ilat, ilon = round(lat * 1e5), round(lon * 1e5)
+        for v in (ilat - plat, ilon - plon):
+            v = ~(v << 1) if v < 0 else v << 1
+            while v >= 0x20:
+                out.append(chr((0x20 | (v & 0x1f)) + 63)); v >>= 5
+            out.append(chr(v + 63))
+        plat, plon = ilat, ilon
+    return "".join(out)
+
+def rows(z, name):
+    with z.open(name) as f:
+        yield from csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig"))
+
+def main(zip_path, out_dir):
+    z = zipfile.ZipFile(zip_path)
+    routes = {r["route_id"]: r for r in rows(z, "routes.txt")}
+
+    # count trips per (route_id, direction, shape) and remember the most common headsign
+    trips = collections.Counter()
+    heads = collections.defaultdict(collections.Counter)
+    rdesc = {}
+    for t in rows(z, "trips.txt"):
+        if not t["shape_id"]:
+            continue
+        k = (t["route_id"], t["direction_id"], t["shape_id"])
+        trips[k] += 1
+        heads[k][t["trip_headsign"].strip()] += 1
+        if t.get("route_direction"):
+            rdesc[k] = t["route_direction"].strip()
+
+    # group by bus number, choose variants
+    by_bus = collections.defaultdict(list)
+    for (rid, d, sid), n in trips.items():
+        by_bus[routes[rid]["route_short_name"].strip()].append((n, rid, d, sid))
+    chosen = {}
+    for bus, vs in by_bus.items():
+        total = sum(v[0] for v in vs)
+        vs.sort(reverse=True)
+        keep = [v for v in vs if v[0] / total >= MIN_SHARE][:MAX_VARIANTS] or vs[:1]
+        chosen[bus] = keep
+    want = {v[3] for keep in chosen.values() for v in keep}
+
+    shapes = collections.defaultdict(list)
+    for r in rows(z, "shapes.txt"):
+        if r["shape_id"] in want:
+            shapes[r["shape_id"]].append((int(r["shape_pt_sequence"]), float(r["shape_pt_lat"]), float(r["shape_pt_lon"])))
+    for s in shapes.values():
+        s.sort()
+
+    updated = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    per_city = collections.defaultdict(lambda: collections.defaultdict(list))
+    for bus, keep in chosen.items():
+        # main shape per direction = most trips in that direction
+        main_dirs = {}
+        for n, rid, d, sid in keep:
+            main_dirs.setdefault((rid, d), sid)
+        for n, rid, d, sid in keep:
+            pts = [(p[1], p[2]) for p in shapes.get(sid, [])]
+            if len(pts) < 2:
+                continue
+            mid = pts[len(pts) // 2]
+            near = [(km(mid[0], mid[1], c[1], c[2]), c) for c in CITIES]
+            dist_km, city = min(near)
+            if dist_km > city[3]:
+                continue
+            length = sum(km(*pts[i], *pts[i + 1]) for i in range(len(pts) - 1))
+            r = routes[rid]
+            per_city[city[0]][bus].append({
+                "id": f"tfnsw-{sid}", "dir": d,
+                "headsign": heads[(rid, d, sid)].most_common(1)[0][0] or r["route_long_name"],
+                "desc": rdesc.get((rid, d, sid)) or r["route_long_name"],
+                "main": main_dirs[(rid, d)] == sid, "trips": n,
+                "km": round(length, 2), "poly": encode(pts)})
+
+    total_files = 0
+    for city, buses in per_city.items():
+        cdir = os.path.join(out_dir, "nsw", city)
+        os.makedirs(cdir, exist_ok=True)
+        index = []
+        for bus, variants in buses.items():
+            variants.sort(key=lambda v: (v["dir"], not v["main"], -v["trips"]))
+            with open(os.path.join(cdir, safe(bus) + ".json"), "w") as f:
+                json.dump({"bus": bus, "city": city, "source": "Transport for NSW", "updated": updated,
+                           "directions": variants}, f, separators=(",", ":"))
+            index.append(bus)
+            total_files += 1
+        with open(os.path.join(cdir, "index.json"), "w") as f:
+            json.dump({"updated": updated, "buses": sorted(index, key=lambda b: (len(b), b))}, f, separators=(",", ":"))
+        print(f"{city}: {len(index)} bus numbers")
+    print(f"wrote {total_files} route files")
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2])

@@ -1,0 +1,57 @@
+name: Build route data and publish app
+
+on:
+  schedule:
+    - cron: "37 17 * * *"   # daily, about 4:37 am Sydney time
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Download Transport for NSW bus timetables (GTFS)
+        env:
+          TFNSW_API_KEY: ${{ secrets.TFNSW_API_KEY }}
+        run: |
+          if [ -z "$TFNSW_API_KEY" ]; then echo "::error::Add the TFNSW_API_KEY repository secret"; exit 1; fi
+          curl -fsS --retry 3 -H "Authorization: apikey $TFNSW_API_KEY" \
+            -o buses.zip https://api.transport.nsw.gov.au/v1/gtfs/schedule/buses
+          ls -la buses.zip
+
+      - name: Build per-route files
+        run: |
+          mkdir -p site
+          python3 scripts/build_nsw.py buses.zip site/data
+          cp index.html site/
+          touch site/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

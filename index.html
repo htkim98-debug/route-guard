@@ -108,6 +108,20 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
 #lock .pill{background:rgba(15,42,61,.85);color:#fff;padding:12px 18px;border-radius:99px;font-weight:600;font-size:14px;position:relative;overflow:hidden}
 #lock .fill{position:absolute;inset:0;background:rgba(255,255,255,.25);transform:scaleX(0);transform-origin:left}
 @media (prefers-reduced-motion:reduce){#drive{transition:none}}
+/* Charter */
+#charter{min-height:100%;display:flex;flex-direction:column}
+.stoprow{display:grid;gap:4px;position:relative}
+.stoprow .line{display:flex;gap:8px;align-items:center}
+.stoprow input{flex:1;font-size:17px;padding:12px}
+.sugg{display:grid;border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden}
+.sugg button{border:none;border-top:1px solid var(--line);background:none;color:var(--ink);text-align:left;padding:10px 12px;cursor:pointer;display:grid;gap:1px}
+.sugg button:first-child{border-top:none}
+.sugg small{color:var(--muted)}
+#chMap{height:46vh;min-height:240px;border-radius:12px;border:1px solid var(--line)}
+.pin{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;border:3px solid #fff;color:#fff;font:900 15px var(--display);box-shadow:0 2px 6px rgba(0,0,0,.35)}
+#chSummary{font-family:var(--display);font-size:22px;font-weight:700;margin:0}
+.turnlist{margin:0;padding-left:20px;display:grid;gap:4px;font-size:14px}
+.turnlist span{color:var(--muted);font-variant-numeric:tabular-nums}
 /* Trip log */
 #logs{min-height:100%;display:flex;flex-direction:column}
 .logs-body{display:grid;gap:14px;align-content:start;max-width:720px;width:100%;margin:0 auto;
@@ -150,6 +164,7 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
     <div class="chips" id="chips"></div>
     <p id="homeMsg" role="status"></p>
     <button class="btn go" id="btnStart">Find route</button>
+    <button class="btn" id="goCharter" style="width:100%;padding:14px;font-size:17px">Charter trip: place to place</button>
     </div>
     <div id="dirPanel" class="dirpanel" hidden>
       <h2 id="dirTitle">Bus 333</h2>
@@ -215,6 +230,28 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
         <input type="number" id="thr" min="10" max="100" step="5" value="20"></div>
       <div class="field"><label for="rep">Repeat alert every (s)</label>
         <input type="number" id="rep" min="10" max="120" step="5" value="20"></div>
+    </div>
+  </div>
+</section>
+
+<!-- CHARTER: place to place, bus-legal roads, map preview first, then voice only -->
+<section id="charter" hidden>
+  <header><h1>Charter</h1><small>Place to place</small><button class="btn" id="chBack">Back</button></header>
+  <div class="logs-body">
+    <div id="chStops" style="display:grid;gap:12px"></div>
+    <div class="row"><button class="btn" id="chAddStop">+ Add a stop on the way</button></div>
+    <div id="chRecentBox" hidden style="display:grid;gap:6px">
+      <span class="hint">Recent places (tap to use as the destination)</span>
+      <div class="chips" id="chRecent"></div>
+    </div>
+    <button class="btn primary" id="chPlan" style="padding:14px;font-size:17px">Show route</button>
+    <p id="chMsg" role="status" class="hint" style="font-size:15px"></p>
+    <div id="chResult" hidden style="display:grid;gap:12px">
+      <p id="chSummary"></p>
+      <div id="chMap"></div>
+      <p class="hint">Bus-legal roads only. Drag a pin to fine-tune a pick-up or drop-off point.</p>
+      <button class="btn go" id="chStart">Start charter</button>
+      <details><summary style="cursor:pointer;font-weight:600">Turn list</summary><ol class="turnlist" id="chTurns"></ol></details>
     </div>
   </div>
 </section>
@@ -353,7 +390,7 @@ function routeAligned(pts, lat, lon, heading, thr){
 /* ---------- Screens ---------- */
 let map = null, routeLine, editLine;
 function show(name){
-  ['city','home','routes','drive','logs'].forEach(s => $(s).hidden = s !== name);
+  ['city','home','routes','drive','logs','charter'].forEach(s => $(s).hidden = s !== name);
   if (name === 'routes') { initMap(); fillSelect(); setTimeout(() => map && map.invalidateSize(), 50); showSelected(); }
   if (name === 'home') { renderChips(); $('cityChip').textContent = city.name + ' ▾'; }
   if (name === 'city') renderCities();
@@ -676,6 +713,7 @@ function buzz5(note){
   return sent;
 }
 function offRouteAlert(d, side, instruction){
+  if (!instruction && S.route && S.route.charter) instruction = 'Finding a new route.';
   buzz5(instruction || `${Math.round(d)} m off the route. The route is ${side}.`);
   const wait = beep(3);
   S.holdUntil = Date.now() + wait + 600;        // other voice prompts wait until the warning is spoken
@@ -765,6 +803,10 @@ const fmtDist = d => d < 100 ? `${Math.max(10, Math.round(d/10)*10)} m` : `${Mat
 const sayDist = d => d < 100 ? `${Math.max(10, Math.round(d/10)*10)} metres` : `${Math.round(d/50)*50} metres`;
 function makeGuide(route){
   if (!route) return null;
+  if (route.road) {                                   // charter: turns already come from the road map
+    const R = {route, src: 'road', pts: route.pts, cum: routeCum(route), man: route.road.man.map(m => Object.assign({}, m)), s: null, endSaid: false};
+    showGuideSrc(R); return R;
+  }
   const G = {route, src: 'shape', pts: route.pts, cum: cumDist(route.pts), man: findManeuvers(route.pts), s: null, endSaid: false};
   showGuideSrc(G);
   if (settings.guide) roadGuide(route).then(R => {
@@ -774,7 +816,7 @@ function makeGuide(route){
 }
 function showGuideSrc(G){
   const el = $('guideSrc'); if (!el) return;
-  el.hidden = !settings.guide;
+  el.hidden = !settings.guide && !G.route.charter;
   el.textContent = G.src === 'road' ? 'Turn guidance: road map' : 'Turn guidance: route shape (road map not loaded)';
   logEvent('guide', G.src === 'road' ? 'Turn guidance from the road map' : 'Turn guidance from the route shape', {n: G.man.length});
 }
@@ -876,14 +918,14 @@ function sayGuide(text){
 }
 function showTurn(arrow, text){ $('turn').hidden = false; $('turnArrow').textContent = arrow; $('turnText').textContent = text; }
 function guide(lat, lon, speed){
-  const G = S.guide; if (!G || !settings.guide) { $('turn').hidden = true; return; }
+  const G = S.guide; if (!G || (!settings.guide && !G.route.charter)) { $('turn').hidden = true; return; }
   let p = G.s != null ? progressOn(G, lat, lon, true) : null;
   if (!p || p.d > settings.thr) p = progressOn(G, lat, lon, false);   // first fix, or lost our place
   if (p.d > settings.thr) return;
   G.s = p.s;
   const total = G.cum[G.cum.length-1];
   if (G.s > total - 40) {
-    showTurn('■', 'End of route');
+    showTurn('■', G.route.charter ? 'Arriving' : 'End of route');
     return;
   }
   G.man.forEach(m => { if (m.s < G.s - 15) m.passed = true; });
@@ -902,6 +944,210 @@ $('guideToggle').checked = !!settings.guide;
 $('busType').value = settings.busType;
 $('busType').addEventListener('change', () => { settings.busType = $('busType').value; store.set('rg.settings', settings); });
 $('guideToggle').addEventListener('change', () => { settings.guide = $('guideToggle').checked; store.set('rg.settings', settings); });
+
+/* ---------- Charter: place to place ----------
+   The driver types places or addresses (Photon search on OpenStreetMap data), sees the bus route on a
+   map, then drives with voice only. The route is from Valhalla in bus mode, so it keeps to roads a bus
+   may use and that fit its height. Off the route, a new route is worked out from where the bus is
+   (like a sat nav), to the stops not yet reached. */
+const GEO_URL = 'https://photon.komoot.io/api/';
+const AU_BBOX = '112.9,-43.7,153.7,-10.6';
+let chStops = [], chRoute = null, chMap = null, chLayer = null, chSeq = 0;
+function chNewStop(here){ return {id: ++chSeq, name: here ? 'My location' : '', lat: null, lon: null, here: !!here}; }
+function chLabel(i){ return i === 0 ? 'From (A)' : i === chStops.length - 1 ? 'To (B)' : `Stop ${i}`; }
+function openCharter(){
+  if (!chStops.length) chStops = [chNewStop(true), chNewStop(false)];
+  show('charter'); renderStops(); renderRecent();
+}
+function placeLabel(p){
+  const a = p.properties || {};
+  const street = [a.housenumber, a.street].filter(Boolean).join(' ');
+  const area = a.district || a.locality || a.city || a.county || '';
+  const title = a.name || street || area || 'Place';
+  const sub = [a.name && street ? street : '', area !== title ? area : '', a.state].filter(Boolean).join(', ');
+  return {title, sub};
+}
+async function searchPlaces(q){
+  const c = city || {lat: -33.87, lon: 151.21};
+  const url = `${GEO_URL}?q=${encodeURIComponent(q)}&limit=6&lang=en&bbox=${AU_BBOX}&lat=${c.lat}&lon=${c.lon}`;
+  const res = await fetch(url); if (!res.ok) throw new Error('search ' + res.status);
+  const j = await res.json();
+  return (j.features || []).map(f => Object.assign(placeLabel(f), {lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0]}));
+}
+function renderStops(){
+  const box = $('chStops'); box.innerHTML = '';
+  chStops.forEach((st, i) => {
+    const row = document.createElement('div'); row.className = 'stoprow';
+    const lab = document.createElement('label'); lab.textContent = chLabel(i); lab.htmlFor = 'chIn' + st.id;
+    const line = document.createElement('div'); line.className = 'line';
+    const inp = document.createElement('input'); inp.type = 'text'; inp.id = 'chIn' + st.id; inp.autocomplete = 'off'; inp.value = st.name;
+    inp.placeholder = i === 0 ? 'Place, address or my location' : 'Place or address, e.g. Accor Stadium';
+    line.appendChild(inp);
+    if (i === 0) {
+      const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'My location';
+      b.addEventListener('click', () => { Object.assign(st, {here: true, name: 'My location', lat: null, lon: null}); inp.value = st.name; clearRoute(); });
+      line.appendChild(b);
+    } else if (i < chStops.length - 1) {
+      const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'Remove'; b.setAttribute('aria-label', `Remove stop ${i}`);
+      b.addEventListener('click', () => { chStops.splice(i, 1); clearRoute(); renderStops(); });
+      line.appendChild(b);
+    }
+    const sug = document.createElement('div'); sug.className = 'sugg'; sug.hidden = true;
+    let timer = null, seq = 0;
+    inp.addEventListener('input', () => {
+      Object.assign(st, {name: inp.value, lat: null, lon: null, here: false}); clearRoute();
+      clearTimeout(timer); const q = inp.value.trim();
+      if (q.length < 3) { sug.hidden = true; return; }
+      timer = setTimeout(async () => {
+        const my = ++seq;
+        try {
+          const list = await searchPlaces(q); if (my !== seq) return;
+          sug.innerHTML = ''; sug.hidden = !list.length;
+          if (!list.length) { chMsg('No places found. Try a different name or a street address.'); return; }
+          chMsg('');
+          list.forEach(pl => {
+            const b = document.createElement('button'); const t = document.createElement('span'); t.textContent = pl.title;
+            const sm = document.createElement('small'); sm.textContent = pl.sub; b.append(t, sm);
+            b.addEventListener('click', () => {
+              Object.assign(st, {name: pl.title + (pl.sub ? ', ' + pl.sub.split(',')[0] : ''), lat: pl.lat, lon: pl.lon, here: false});
+              inp.value = st.name; sug.hidden = true; clearRoute();
+            });
+            sug.appendChild(b);
+          });
+        } catch (e) { if (my === seq) chMsg('Place search needs internet. Check the connection and try again.'); }
+      }, 350);
+    });
+    row.append(lab, line, sug); box.appendChild(row);
+  });
+}
+function chMsg(t){ $('chMsg').textContent = t; }
+function clearRoute(){ chRoute = null; $('chResult').hidden = true; }
+function renderRecent(){
+  const list = store.get('rg.charter.recent', []), box = $('chRecent'); box.innerHTML = '';
+  $('chRecentBox').hidden = !list.length;
+  list.forEach(pl => {
+    const b = document.createElement('button'); b.className = 'chip'; b.textContent = pl.name;
+    b.addEventListener('click', () => { Object.assign(chStops[chStops.length-1], {name: pl.name, lat: pl.lat, lon: pl.lon, here: false}); clearRoute(); renderStops(); });
+    box.appendChild(b);
+  });
+}
+function saveRecent(){
+  let list = store.get('rg.charter.recent', []);
+  chStops.slice(1).forEach(st => { list = [{name: st.name, lat: st.lat, lon: st.lon}].concat(list.filter(x => x.name !== st.name)); });
+  store.set('rg.charter.recent', list.slice(0, 8));
+}
+function hereNow(){
+  return new Promise((ok, bad) => {
+    if (!('geolocation' in navigator)) return bad(new Error('no GPS'));
+    navigator.geolocation.getCurrentPosition(p => ok([p.coords.latitude, p.coords.longitude, p.coords.heading]), bad,
+      {enableHighAccuracy: true, timeout: 15000, maximumAge: 10000});
+  });
+}
+/* Ask Valhalla (bus mode) for a route through the stops; returns a route object the drive screen can use. */
+async function busRoute(stops, heading){
+  const size = BUS_SIZE[settings.busType] || BUS_SIZE.single;
+  const locations = stops.map((st, i) => {
+    const l = {lat: +st.lat.toFixed(6), lon: +st.lon.toFixed(6)};
+    if (i === 0 && heading != null && isFinite(heading)) { l.heading = Math.round((heading + 360) % 360); l.heading_tolerance = 60; }
+    return l;
+  });
+  const req = {locations, costing: 'bus', costing_options: {bus: size}, units: 'kilometers', language: 'en-US'};
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 20000);
+  try {
+    const res = await fetch(ROUTER_URL, {method: 'POST', body: JSON.stringify(req), signal: ctl.signal});
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok || !j.trip) throw new Error(j.error || ('router ' + res.status));
+    const legs = j.trip.legs, R = roadManeuvers(legs);
+    let off = 0; const stopS = [0];                          // distance along the route of each stop
+    legs.forEach(leg => { off += decodePoly6(leg.shape).length; stopS.push(R.cum[Math.min(off - 1, R.cum.length - 1)]); });
+    if (legs.length === stops.length - 1) for (let k = 1; k < stops.length - 1; k++) R.man.push({s: stopS[k], type: 'road', dir: 'straight', text: `arrive at ${stops[k].name.split(',')[0]}`});
+    R.man.sort((a, b) => a.s - b.s);
+    const to = stops[stops.length - 1];
+    return {id: 'charter-' + Date.now(), charter: true, bus: 'Charter', dest: to.name.split(',')[0], pts: R.pts, _cum: R.cum,
+      road: {man: R.man}, stops: stops.map((st, k) => Object.assign({}, st, {s: stopS[k]})),
+      km: j.trip.summary.length, min: Math.round(j.trip.summary.time / 60)};
+  } finally { clearTimeout(timer); }
+}
+async function planCharter(){
+  for (let i = 1; i < chStops.length; i++) {
+    if (chStops[i].lat == null) { chMsg(`Choose a place for “${chLabel(i)}” from the list.`); return; }
+  }
+  const from = chStops[0];
+  if (!from.here && from.lat == null) { chMsg('Choose a starting place from the list, or tap My location.'); return; }
+  $('chPlan').disabled = true; unlockAudio();
+  try {
+    let heading = null;
+    if (from.here) {
+      chMsg('Finding your location…');
+      try { const h = await hereNow(); from.lat = h[0]; from.lon = h[1]; heading = h[2]; }
+      catch (e) { chMsg('Could not get your location. Allow location for this site, or type a starting place.'); return; }
+    }
+    chMsg('Finding a bus route…');
+    chRoute = await busRoute(chStops, heading);
+    chMsg(''); showCharterRoute();
+  } catch (e) {
+    chRoute = null; $('chResult').hidden = true;
+    chMsg(/No path|no route|Unable|locations/i.test(e.message || '') ? 'No bus route found between these places. Try a nearby street address.'
+      : 'Could not get a route. Check the internet connection and try again.');
+  } finally { $('chPlan').disabled = false; }
+}
+function showCharterRoute(){
+  const r = chRoute; $('chResult').hidden = false;
+  const nStops = r.stops.length - 2, nTurns = r.road.man.filter(m => !/^arrive at /.test(m.text)).length;
+  $('chSummary').textContent = `${r.km.toFixed(1)} km · about ${r.min} min · ${nTurns} turn${nTurns === 1 ? '' : 's'}${nStops > 0 ? ` · ${nStops} stop${nStops > 1 ? 's' : ''}` : ''}`;
+  const ol = $('chTurns'); ol.innerHTML = '';
+  r.road.man.forEach(m => {
+    const li = document.createElement('li'); li.textContent = cap(m.text) + ' ';
+    const sp = document.createElement('span'); sp.textContent = `(${(m.s / 1000).toFixed(1)} km)`; li.appendChild(sp); ol.appendChild(li);
+  });
+  if (!window.L) return;
+  if (!chMap) { chMap = L.map('chMap'); L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap'}).addTo(chMap); }
+  if (chLayer) chLayer.remove();
+  chLayer = L.layerGroup().addTo(chMap);
+  L.polyline(r.pts, {color: '#0a6ebd', weight: 6, opacity: .85}).addTo(chLayer);
+  r.stops.forEach((st, i) => {
+    const last = i === r.stops.length - 1, txt = i === 0 ? 'A' : last ? 'B' : String(i);
+    const icon = L.divIcon({className: '', iconSize: [34, 34], iconAnchor: [17, 17],
+      html: `<span class="pin" style="background:${i === 0 ? '#13804a' : last ? '#c62828' : '#b26a00'}">${txt}</span>`});
+    const mk = L.marker([st.lat, st.lon], {draggable: true, icon, title: chLabel(i), alt: chLabel(i)}).addTo(chLayer);
+    mk.on('dragend', () => {
+      const ll = mk.getLatLng(), stp = chStops[i];
+      Object.assign(stp, {lat: ll.lat, lon: ll.lng, here: false, name: stp.name.replace(/ \(pin moved\)$/, '') + ' (pin moved)'});
+      renderStops(); planCharter();
+    });
+  });
+  setTimeout(() => { chMap.invalidateSize(); chMap.fitBounds(r.pts.concat(r.stops.map(st => [st.lat, st.lon])), {padding: [24, 24]}); }, 50);
+}
+function startCharter(){
+  if (!chRoute) return;
+  saveRecent();
+  start('Charter', false, [chRoute], chRoute);
+  $('busTag').textContent = 'CHARTER'; $('dirTag').textContent = `To ${chRoute.dest}`;
+}
+/* Off the route: new route from here to the stops not yet reached. */
+async function charterReroute(lat, lon){
+  if (S.detourBusy || Date.now() - (S.detourAt || 0) < REPLAN_MS) return;
+  S.detourBusy = true; S.detourAt = Date.now();
+  const r = S.route, along = S.lastOnRoute && S.lastOnRoute.r === r ? S.lastOnRoute.along : 0;
+  const left = r.stops.slice(1).filter((st, k) => k === r.stops.length - 2 || st.s > along + 30);
+  try {
+    const nr = await busRoute([{lat, lon, name: 'Here'}].concat(left), S.heading);
+    if (!S.on || S.finished || S.route !== r) return;
+    nr.dest = r.dest; nr.stops[0].name = 'Here';
+    Object.assign(S, {route: nr, cands: [nr], offRoute: false, overCount: 0, underCount: 0, nearEnd: false,
+      lastOnRoute: null, lastOn: null, travelled: MIN_TRAVEL});
+    S.guide = makeGuide(nr); setView('on');
+    logEvent('detour', `New route: ${nr.km.toFixed(1)} km, ${nr.road.man.length} turns`);
+    const wait = Math.max(0, (S.holdUntil || 0) - Date.now()) + 2500;   // let the warning finish first
+    S.holdUntil = Date.now() + wait + 1500; say('New route found.', wait);
+  } catch (e) { logEvent('detour', 'No new route (' + (e && e.message || 'error') + ')'); }
+  finally { S.detourBusy = false; }
+}
+$('goCharter').addEventListener('click', openCharter);
+$('chBack').addEventListener('click', () => show('home'));
+$('chAddStop').addEventListener('click', () => { chStops.splice(chStops.length - 1, 0, chNewStop(false)); clearRoute(); renderStops(); });
+$('chPlan').addEventListener('click', planCharter);
+$('chStart').addEventListener('click', startCharter);
 
 /* ---------- Trip log ----------
    Every drive is recorded on the phone: what the app said and where, off-route events and a GPS
@@ -1117,6 +1363,7 @@ function rejoinTarget(lat, lon){
   return pointAlong(r, Math.min(total - 5, base + REJOIN_AHEAD));
 }
 async function planDetour(lat, lon){
+  if (S.route && S.route.charter) return charterReroute(lat, lon);
   if (S.detourBusy || Date.now() - (S.detourAt || 0) < REPLAN_MS) return;
   S.detourBusy = true; S.detourAt = Date.now();
   const tgt = rejoinTarget(lat, lon), size = BUS_SIZE[settings.busType] || BUS_SIZE.single;
@@ -1202,8 +1449,9 @@ function finishTrip(){
   $('status').textContent = 'END OF ROUTE';
   $('detail').textContent = 'Trip finished. Off-route alerts are off.';
   $('dist').textContent = ''; $('turn').hidden = true; $('btnNext').hidden = false;
+  $('btnNext').textContent = S.route && S.route.charter ? 'Done' : 'Next trip';
   vibrate([200,150,200]);
-  say(`End of route. Bus ${S.bus}. Alerts are off.`);
+  say(S.route && S.route.charter ? `You have arrived at ${S.route.dest}. Alerts are off.` : `End of route. Bus ${S.bus}. Alerts are off.`);
   logEvent('end', 'Trip finished'); saveTrip(true);
 }
 
@@ -1233,7 +1481,7 @@ function onFix(lat, lon, acc, speed, heading){
   if (!S.joined) {
     if (S.underCount >= 1) {
       S.joined = true; setView('on'); vibrate(150);
-      say(`Bus ${S.bus}. On route.`);
+      say(S.route && S.route.charter ? 'On route.' : `Bus ${S.bus}. On route.`);
     } else {
       setView('wait'); $('status').textContent = 'NOT ON ROUTE YET';
       $('detail').textContent = `Drive to the route of bus ${S.bus}. Alerts start once you join it.`;
@@ -1286,7 +1534,7 @@ function start(bus, sim, cands, chosen){
   if (!cands || !cands.length) return;
   unlockAudio(); askNotify(); vibrate(100);
   logStart(bus, sim, cands, chosen);
-  say(sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
+  say(chosen && chosen.charter ? `Charter to ${chosen.dest}.` : sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
   Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
     finished:false, nearEnd:false, travelled:0, lastOn:null, lastOnRoute:null, detour:null, detourAt:0, detourBusy:false, joined:false, offRoute:false,
     overCount:0, underCount:0, lastAlert:0, prev:null, heading:null});
@@ -1316,7 +1564,7 @@ function stop(){
 $('btnStart').addEventListener('click', () => findRoute('drive'));
 $('btnSim').addEventListener('click', () => { if (!normBus($('busIn').value) && busList()[0]) $('busIn').value = busList()[0]; findRoute('sim'); });
 $('btnStop').addEventListener('click', stop);
-$('btnNext').addEventListener('click', () => { const sim = !$('sim-tag').hidden; stop(); findRoute(sim ? 'sim' : 'drive'); });
+$('btnNext').addEventListener('click', () => { if (S.route && S.route.charter) { stop(); return; } const sim = !$('sim-tag').hidden; stop(); findRoute(sim ? 'sim' : 'drive'); });
 
 /* Simulation: starts at 30% along the route (a middle stop), detours 45 m sideways between 55% and 70%. */
 function runSim(route){

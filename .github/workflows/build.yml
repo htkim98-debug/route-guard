@@ -39,7 +39,7 @@ jobs:
         run: |
           mkdir -p site
           python3 scripts/build_nsw.py buses.zip site/data
-          cp index.html site/
+          cp index.html sw.js site/
           touch site/.nojekyll
 
       - uses: actions/upload-pages-artifact@v3

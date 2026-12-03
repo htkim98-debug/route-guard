@@ -108,6 +108,22 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
 #lock .pill{background:rgba(15,42,61,.85);color:#fff;padding:12px 18px;border-radius:99px;font-weight:600;font-size:14px;position:relative;overflow:hidden}
 #lock .fill{position:absolute;inset:0;background:rgba(255,255,255,.25);transform:scaleX(0);transform-origin:left}
 @media (prefers-reduced-motion:reduce){#drive{transition:none}}
+/* Trip log */
+#logs{min-height:100%;display:flex;flex-direction:column}
+.logs-body{display:grid;gap:14px;align-content:start;max-width:720px;width:100%;margin:0 auto;
+  padding:16px max(16px,env(safe-area-inset-right,0px)) calc(24px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px))}
+.tripcard{display:grid;gap:2px;text-align:left;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:12px;padding:12px 14px;cursor:pointer}
+.tripcard b{font-family:var(--display);font-size:18px}
+.tripcard span{color:var(--muted);font-size:13px}
+.tripcard .bad{color:var(--bad);font-weight:600}
+#logMap{height:42vh;min-height:220px;border-radius:12px;border:1px solid var(--line)}
+.evlist{display:grid;gap:0;border:1px solid var(--line);border-radius:12px;background:var(--panel);overflow:hidden}
+.ev{display:grid;grid-template-columns:auto auto 1fr;gap:10px;align-items:baseline;padding:8px 12px;border-top:1px solid var(--line);cursor:pointer;font-size:14px;text-align:left}
+.ev:first-child{border-top:none}
+.ev time{font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
+.ev .k{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--accent)}
+.ev.off .k{color:var(--bad)}
+.ev.on .k{color:var(--ok)}
 </style>
 </head>
 <body>
@@ -155,6 +171,7 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
     <div class="row">
       <button class="btn" id="btnTestAlert">Test alert (voice + vibration)</button>
       <button class="btn" id="btnSim">Simulated drive</button>
+      <button class="btn" id="goLogs">Trip log</button>
     </div>
     <p class="hint" id="vibResult" hidden></p>
     <div class="warnbox" id="envWarn" hidden></div>
@@ -200,6 +217,27 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
       <div class="field"><label for="rep">Repeat alert every (s)</label>
         <input type="number" id="rep" min="10" max="120" step="5" value="20"></div>
     </div>
+  </div>
+</section>
+
+<!-- TRIP LOG: what the app said and where, for checking a trip afterwards -->
+<section id="logs" hidden>
+  <header><h1>Trip log</h1><small id="logsSub">Saved on this phone</small><button class="btn" id="logsBack">Done</button></header>
+  <div class="logs-body">
+    <div id="logList" style="display:grid;gap:10px"></div>
+    <div id="logDetail" hidden style="display:grid;gap:12px">
+      <h2 id="logTitle" style="margin:0"></h2>
+      <p class="hint" id="logMeta"></p>
+      <div class="row">
+        <button class="btn primary" id="logShare">Share log</button>
+        <button class="btn" id="logDel">Delete this trip</button>
+      </div>
+      <p class="hint" id="logShareMsg" role="status"></p>
+      <div id="logMap"></div>
+      <div class="evlist" id="logEvents"></div>
+    </div>
+    <p class="hint" id="logEmpty">No trips yet. Every drive is recorded automatically: what the app said, where, and the GPS track. Share a trip from here to report a problem.</p>
+    <button class="btn" id="logClear">Delete all trips</button>
   </div>
 </section>
 
@@ -316,7 +354,7 @@ function routeAligned(pts, lat, lon, heading, thr){
 /* ---------- Screens ---------- */
 let map = null, routeLine, editLine;
 function show(name){
-  ['city','home','routes','drive'].forEach(s => $(s).hidden = s !== name);
+  ['city','home','routes','drive','logs'].forEach(s => $(s).hidden = s !== name);
   if (name === 'routes') { initMap(); fillSelect(); setTimeout(() => map && map.invalidateSize(), 50); showSelected(); }
   if (name === 'home') { renderChips(); $('cityChip').textContent = city.name + ' ▾'; }
   if (name === 'city') renderCities();
@@ -598,6 +636,7 @@ function beep(times = 3){
   return times*350;
 }
 function say(text, delay = 0){
+  logEvent('voice', text);
   if (!('speechSynthesis' in window)) return;
   setTimeout(() => {
     try {
@@ -738,6 +777,7 @@ function showGuideSrc(G){
   const el = $('guideSrc'); if (!el) return;
   el.hidden = !settings.guide;
   el.textContent = G.src === 'road' ? 'Turn guidance: road map' : 'Turn guidance: route shape (road map not loaded)';
+  logEvent('guide', G.src === 'road' ? 'Turn guidance from the road map' : 'Turn guidance from the route shape', {n: G.man.length});
 }
 
 /* ---------- Turn guidance from the road map ----------
@@ -864,6 +904,134 @@ $('busType').value = settings.busType;
 $('busType').addEventListener('change', () => { settings.busType = $('busType').value; store.set('rg.settings', settings); });
 $('guideToggle').addEventListener('change', () => { settings.guide = $('guideToggle').checked; store.set('rg.settings', settings); });
 
+/* ---------- Trip log ----------
+   Every drive is recorded on the phone: what the app said and where, off-route events and a GPS
+   track (a point every 5 s or 30 m). Drivers can't touch the phone while driving, so nothing needs
+   to be done during the trip; afterwards a trip can be viewed on a map and shared as a text file. */
+const APP_VER = '2026-12-03';
+const LOG_KEY = 'rg.trips', LOG_MAX = 15, TRACK_MAX = 4000;
+let trip = null, tripSavedAt = 0;
+const t5 = x => Math.round(x * 1e5) / 1e5;
+function logStart(bus, sim, cands, chosen){
+  S.fix = null;
+  trip = {id: Date.now(), app: APP_VER, bus, sim: !!sim, city: city ? city.name : '', t0: Date.now(), t1: Date.now(),
+    dest: chosen && chosen.dest || '', dirs: cands.map(r => r.dest).filter(Boolean), thr: settings.thr, ev: [], tr: []};
+  saveTrip(true);
+}
+function logEvent(k, x, extra){
+  if (!trip) return;
+  const f = S.fix;
+  trip.ev.push(Object.assign({t: Date.now(), k, x, la: f ? t5(f[0]) : null, lo: f ? t5(f[1]) : null}, extra || {}));
+  trip.t1 = Date.now(); saveTrip();
+}
+function logFix(lat, lon, acc, speed){
+  S.fix = [lat, lon];
+  if (!trip) return null;
+  const now = Date.now(), tr = trip.tr, last = tr[tr.length-1];
+  const sec = Math.round((now - trip.t0) / 1000);
+  if (last && sec - last[2] < 5 && dist(last[0], last[1], lat, lon) < 30) return null;
+  const p = [t5(lat), t5(lon), sec, null, Math.round(acc), speed != null && isFinite(speed) ? Math.round(speed * 3.6) : null];
+  tr.push(p);
+  if (tr.length > TRACK_MAX) trip.tr = tr.filter((_, i) => i % 2 === 0 || i === tr.length - 1);   // long trip: thin out
+  trip.t1 = now; saveTrip();
+  return p;
+}
+function loadTrips(){ const a = store.get(LOG_KEY, []); return Array.isArray(a) ? a : []; }
+function saveTrip(force){
+  if (!trip || (!force && Date.now() - tripSavedAt < 10000)) return;
+  tripSavedAt = Date.now();
+  let all = loadTrips().filter(t => t.id !== trip.id); all.push(trip); all = all.slice(-LOG_MAX);
+  for (;;) {
+    try { localStorage.setItem(LOG_KEY, JSON.stringify(all)); return; }
+    catch (e) { if (all.length <= 1) return; all.shift(); }          // storage full: drop the oldest trip
+  }
+}
+const hhmmss = t => new Date(t).toLocaleTimeString('en-AU', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
+const dayStr = t => new Date(t).toLocaleDateString('en-AU', {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
+const KIND = {voice: 'Voice', off: 'Off route', on: 'Back on', end: 'End', stop: 'Stop', guide: 'Guidance', detour: 'Way back', gps: 'GPS', screen: 'Screen'};
+function tripTitle(t){ return `Bus ${t.bus}${t.dest ? ' → ' + t.dest : ''}${t.sim ? ' (simulation)' : ''}`; }
+function tripMeta(t){
+  const mins = Math.max(1, Math.round((t.t1 - t.t0) / 60000)), offs = t.ev.filter(e => e.k === 'off').length;
+  return {text: `${dayStr(t.t0)} · ${hhmmss(t.t0).slice(0,5)}–${hhmmss(t.t1).slice(0,5)} · ${mins} min · ${t.city}`, offs};
+}
+let logMap = null, logLayer = null, openTrip = null;
+function showLogs(){
+  show('logs'); $('logDetail').hidden = true; openTrip = null;
+  const list = $('logList'); list.innerHTML = ''; list.hidden = false;
+  const trips = loadTrips().slice().reverse();
+  $('logEmpty').hidden = trips.length > 0; $('logClear').hidden = !trips.length;
+  trips.forEach(t => {
+    const m = tripMeta(t), b = document.createElement('button'); b.className = 'tripcard';
+    const h = document.createElement('b'); h.textContent = tripTitle(t);
+    const s1 = document.createElement('span'); s1.textContent = m.text;
+    const s2 = document.createElement('span'); s2.textContent = m.offs ? `${m.offs} off-route alert${m.offs > 1 ? 's' : ''}` : 'No off-route alerts';
+    if (m.offs) s2.className = 'bad';
+    b.append(h, s1, s2); b.addEventListener('click', () => openLog(t)); list.appendChild(b);
+  });
+}
+function openLog(t){
+  openTrip = t; $('logList').hidden = true; $('logEmpty').hidden = true; $('logClear').hidden = true; $('logDetail').hidden = false;
+  $('logTitle').textContent = tripTitle(t);
+  const m = tripMeta(t); $('logMeta').textContent = `${m.text} · ${m.offs} off-route alert${m.offs === 1 ? '' : 's'} · ${t.ev.filter(e => e.k === 'voice').length} voice prompts`;
+  $('logShareMsg').textContent = '';
+  const box = $('logEvents'); box.innerHTML = '';
+  t.ev.forEach(e => {
+    const r = document.createElement('div'); r.className = 'ev ' + e.k;
+    const tm = document.createElement('time'); tm.textContent = hhmmss(e.t);
+    const k = document.createElement('span'); k.className = 'k'; k.textContent = KIND[e.k] || e.k;
+    const x = document.createElement('span'); x.textContent = e.x;
+    r.append(tm, k, x);
+    if (e.la != null) r.addEventListener('click', () => { if (logMap) { logMap.setView([e.la, e.lo], 17); window.scrollTo({top: 0, behavior: 'smooth'}); } });
+    box.appendChild(r);
+  });
+  if (!window.L) return;
+  if (!logMap) { logMap = L.map('logMap'); L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap'}).addTo(logMap); }
+  if (logLayer) logLayer.remove();
+  logLayer = L.layerGroup().addTo(logMap);
+  const line = t.tr.map(p => [p[0], p[1]]);
+  if (line.length) L.polyline(line, {color: '#0a6ebd', weight: 5, opacity: .8}).addTo(logLayer);
+  t.ev.forEach(e => {
+    if (e.la == null || !['voice', 'off', 'on', 'detour', 'end'].includes(e.k)) return;
+    const color = e.k === 'off' ? '#c62828' : e.k === 'on' ? '#13804a' : '#b26a00';
+    L.circleMarker([e.la, e.lo], {radius: e.k === 'off' ? 8 : 5, color, weight: 2, fillOpacity: .8}).bindPopup(`${hhmmss(e.t)} ${e.x}`).addTo(logLayer);
+  });
+  setTimeout(() => {
+    logMap.invalidateSize();
+    const pts = line.length ? line : t.ev.filter(e => e.la != null).map(e => [e.la, e.lo]);
+    if (pts.length) logMap.fitBounds(pts, {padding: [20, 20]}); else logMap.setView([city.lat, city.lon], 11);
+  }, 50);
+}
+function tripText(t){
+  const L1 = [`Route Guard trip log (app ${t.app})`, tripTitle(t), tripMeta(t).text,
+    `Directions loaded: ${t.dirs.join(' / ') || '-'} · alert distance ${t.thr} m`, '', 'EVENTS (time, lat,lon, kind, text)'];
+  t.ev.forEach(e => L1.push(`${hhmmss(e.t)}  ${e.la != null ? e.la + ',' + e.lo : '-'}  ${(KIND[e.k] || e.k).toUpperCase()}  ${e.x}`));
+  L1.push('', 'GPS TRACK (seconds from start, lat, lon, metres from route, GPS accuracy m, km/h)');
+  t.tr.forEach(p => L1.push(`${p[2]},${p[0]},${p[1]},${p[3] ?? ''},${p[4]},${p[5] ?? ''}`));
+  return L1.join('\n');
+}
+async function shareTrip(t){
+  const text = tripText(t), d = new Date(t.t0);
+  const name = `route-guard-${t.bus}-${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}-${String(d.getHours()).padStart(2,'0')}${String(d.getMinutes()).padStart(2,'0')}.txt`;
+  const msg = $('logShareMsg');
+  try {
+    const file = new File([text], name, {type: 'text/plain'});
+    if (navigator.canShare && navigator.canShare({files: [file]})) { await navigator.share({files: [file], title: name}); msg.textContent = 'Shared.'; return; }
+  } catch (e) { if (e && e.name === 'AbortError') return; }
+  try {                                                  // no file sharing: download the file instead
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], {type: 'text/plain'})); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    msg.textContent = `Saved as ${name} in Downloads.`;
+  } catch (e) { msg.textContent = 'Could not share the log on this phone.'; }
+}
+$('goLogs').addEventListener('click', showLogs);
+$('logsBack').addEventListener('click', () => { if (!$('logDetail').hidden) showLogs(); else show('home'); });
+$('logShare').addEventListener('click', () => openTrip && shareTrip(openTrip));
+$('logDel').addEventListener('click', () => {
+  if (!openTrip || !confirm('Delete this trip log?')) return;
+  store.set(LOG_KEY, loadTrips().filter(t => t.id !== openTrip.id)); showLogs();
+});
+$('logClear').addEventListener('click', () => { if (confirm('Delete all trip logs on this phone?')) { store.set(LOG_KEY, []); showLogs(); } });
+
 /* ---------- Drive logic ---------- */
 const S = { on:false, bus:'', cands:[], route:null, joined:false, offRoute:false, overCount:0, underCount:0,
   lastAlert:0, prev:null, heading:null, watch:null, simTimer:null, wake:null };
@@ -897,6 +1065,7 @@ function chooseDirection(lat, lon){
   along.sort((a,b) => (b.r.trips || 0) - (a.r.trips || 0));
   const name = along[0].r.dest ? along[0].r.dest.replace(/\(demo\)/,'').trim() : '';
   $('dirTag').textContent = name ? `Towards ${name}` : 'Direction locked';
+  if (trip) trip.dest = name;
   say(`Bus ${S.bus}${name ? ', towards ' + name : ''}. Route confirmed.`);
 }
 /* Distance to route: the locked direction if known, otherwise the closest of all directions for this bus. */
@@ -968,7 +1137,8 @@ async function planDetour(lat, lon){
     }
     G.total = G.cum[G.cum.length-1]; G.offCount = 0;
     S.detour = G; S.detourNew = true;
-  } catch (e) { /* no internet, router busy or no bus-legal way found: keep the left/right hint */ }
+    logEvent('detour', `Way back found: ${Math.round(G.total)} m, ${G.man.length} turns`);
+  } catch (e) { logEvent('detour', 'No way back found (' + (e && e.message || 'error') + ')'); /* keep the left/right hint */ }
   finally { clearTimeout(timer); S.detourBusy = false; }
 }
 function detourInstruction(G, d){
@@ -1030,9 +1200,11 @@ function finishTrip(){
   $('dist').textContent = ''; $('turn').hidden = true; $('btnNext').hidden = false;
   vibrate([200,150,200]);
   say(`End of route. Bus ${S.bus}. Alerts are off.`);
+  logEvent('end', 'Trip finished'); saveTrip(true);
 }
 
 function onFix(lat, lon, acc, speed, heading){
+  const tp = logFix(lat, lon, acc, speed);
   if (S.finished) return;
   const thr = settings.thr;
   $('acc').textContent = `GPS ± ${Math.round(acc)} m`;
@@ -1041,8 +1213,13 @@ function onFix(lat, lon, acc, speed, heading){
   else if (S.prev && dist(S.prev[0], S.prev[1], lat, lon) > 8) S.heading = bearing(S.prev[0], S.prev[1], lat, lon);
   if (!S.prev || dist(S.prev[0], S.prev[1], lat, lon) > 8) S.prev = [lat, lon];
 
-  if (acc > MAX_ACC) { $('detail').textContent = 'Weak GPS signal. Alerts paused until it improves.'; return; }
+  if (acc > MAX_ACC) {
+    $('detail').textContent = 'Weak GPS signal. Alerts paused until it improves.';
+    if (!S.weakAt || Date.now() - S.weakAt > 60000) { S.weakAt = Date.now(); logEvent('gps', `Weak GPS (± ${Math.round(acc)} m), alerts paused`); }
+    return;
+  }
   const nb = routeDistance(lat, lon);
+  if (tp) tp[3] = Math.round(nb.d);
   $('dist').textContent = `${Math.round(nb.d)} m from route`;
 
   if (nb.d > thr) { S.overCount++; S.underCount = 0; }
@@ -1073,10 +1250,11 @@ function onFix(lat, lon, acc, speed, heading){
   const now = Date.now();
   if (!S.offRoute && S.overCount >= CONFIRM_FIXES) {
     S.offRoute = true; S.lastAlert = now; setView('off'); S.detour = null; S.detourAt = 0;
+    logEvent('off', `Off route: ${Math.round(nb.d)} m from the route`);
     offRouteAlert(nb.d, sideOf(lat, lon, nb));
     planDetour(lat, lon);
   } else if (S.offRoute) {
-    if (S.underCount >= CONFIRM_FIXES) { S.offRoute = false; S.detour = null; setView('on'); backOnRouteAlert(); }
+    if (S.underCount >= CONFIRM_FIXES) { S.offRoute = false; S.detour = null; setView('on'); logEvent('on', 'Back on route'); backOnRouteAlert(); }
     else if (now - S.lastAlert >= settings.rep*1000) {
       S.lastAlert = now;
       offRouteAlert(nb.d, sideOf(lat, lon, nb), S.detour ? detourInstruction(S.detour) : null);
@@ -1095,11 +1273,15 @@ function setView(v){
   else { d.classList.add('wait'); $('status').textContent = 'FINDING ROUTE'; }
 }
 async function keepAwake(){ try { if ('wakeLock' in navigator) S.wake = await navigator.wakeLock.request('screen'); } catch(e){} }
-document.addEventListener('visibilitychange', () => { if (S.on && document.visibilityState === 'visible') keepAwake(); });
+document.addEventListener('visibilitychange', () => {
+  if (S.on && document.visibilityState === 'visible') keepAwake();
+  if (S.on) { logEvent('screen', document.visibilityState === 'visible' ? 'App back on screen' : 'App hidden (screen off or another app)'); saveTrip(true); }
+});
 
 function start(bus, sim, cands, chosen){
   if (!cands || !cands.length) return;
   unlockAudio(); askNotify(); vibrate(100);
+  logStart(bus, sim, cands, chosen);
   say(sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
   Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
     finished:false, nearEnd:false, travelled:0, lastOn:null, lastOnRoute:null, detour:null, detourAt:0, detourBusy:false, joined:false, offRoute:false,
@@ -1114,11 +1296,12 @@ function start(bus, sim, cands, chosen){
   else if ('geolocation' in navigator) {
     S.watch = navigator.geolocation.watchPosition(
       p => onFix(p.coords.latitude, p.coords.longitude, p.coords.accuracy, p.coords.speed, p.coords.heading),
-      err => { $('detail').textContent = err.code === 1 ? 'Location permission denied. Allow location for this site in Chrome settings.' : 'GPS error: ' + err.message; },
+      err => { logEvent('gps', 'GPS error: ' + err.message); $('detail').textContent = err.code === 1 ? 'Location permission denied. Allow location for this site in Chrome settings.' : 'GPS error: ' + err.message; },
       {enableHighAccuracy:true, maximumAge:0, timeout:15000});
   }
 }
 function stop(){
+  if (trip) { logEvent('stop', 'Stopped'); saveTrip(true); trip = null; }
   S.on = false;
   if (S.watch != null) navigator.geolocation.clearWatch(S.watch); S.watch = null;
   clearInterval(S.simTimer); S.simTimer = null;
@@ -1163,7 +1346,7 @@ $('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
 })();
 
 saveRoutes(); show(city ? 'home' : 'city');
-window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, routes: () => routes };
+window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, loadTrips, tripText, routes: () => routes };
 })();
 </script>
 </body>

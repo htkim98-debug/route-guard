@@ -89,6 +89,7 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
 #drive.end #status{color:var(--accent);font-size:clamp(36px,10vw,72px)}
 #busTag{font-family:var(--display);font-weight:900;font-size:28px;background:var(--ink);color:var(--bg);padding:6px 16px;border-radius:10px}
 #dirTag{font-size:16px;color:var(--muted);margin-top:-8px}
+#guideSrc{font-size:13px;color:var(--muted);margin-top:-10px}
 #status{font-family:var(--display);font-weight:900;font-size:clamp(44px,13vw,96px);line-height:1;margin:0;color:var(--ok)}
 #drive.off #status{color:var(--bad)}
 #drive.wait #status{color:var(--muted);font-size:clamp(32px,9vw,64px)}
@@ -207,6 +208,7 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
   <span id="sim-tag" hidden>SIMULATION</span>
   <div id="busTag">333</div>
   <div id="dirTag">Direction: detecting…</div>
+  <div id="guideSrc" hidden></div>
   <p id="status">FINDING ROUTE</p>
   <div id="dist">— m</div>
   <div id="detail">Waiting for GPS…</div>
@@ -715,6 +717,7 @@ function findManeuvers(pts){
   return out;
 }
 function phrase(m){
+  if (m.text) return m.text;
   if (m.type === 'uturn') return 'make a U-turn';
   return `turn ${m.dir}`;
 }
@@ -724,7 +727,96 @@ const fmtDist = d => d < 100 ? `${Math.max(10, Math.round(d/10)*10)} m` : `${Mat
 const sayDist = d => d < 100 ? `${Math.max(10, Math.round(d/10)*10)} metres` : `${Math.round(d/50)*50} metres`;
 function makeGuide(route){
   if (!route) return null;
-  return {pts: route.pts, cum: cumDist(route.pts), man: findManeuvers(route.pts), s: null, endSaid: false};
+  const G = {route, src: 'shape', pts: route.pts, cum: cumDist(route.pts), man: findManeuvers(route.pts), s: null, endSaid: false};
+  showGuideSrc(G);
+  if (settings.guide) roadGuide(route).then(R => {
+    if (R && S.on && S.guide && S.guide.route === route) { S.guide = R; showGuideSrc(R); }
+  });
+  return G;
+}
+function showGuideSrc(G){
+  const el = $('guideSrc'); if (!el) return;
+  el.hidden = !settings.guide;
+  el.textContent = G.src === 'road' ? 'Turn guidance: road map' : 'Turn guidance: route shape (road map not loaded)';
+}
+
+/* ---------- Turn guidance from the road map ----------
+   The route is matched to OpenStreetMap roads by Valhalla (bus mode). That gives real junctions:
+   street names, roundabouts with the exit to take, and turns where the main road bends away while
+   the bus keeps going (e.g. into Castle Hill Station). Curves along the same road are not announced.
+   The result is kept on the phone, so each route is looked up only once. Without internet or an
+   answer, guidance falls back to the route shape. */
+const MATCH_URL = 'https://valhalla1.openstreetmap.de/trace_route';
+const ROAD_TYPES = new Set([8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26]);
+const ORDINAL = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth'];
+function headingNear(pts, cum, i, after){             // heading over about 25 m before or after point i
+  let j = i;
+  if (after) { while (j < pts.length-1 && cum[j] - cum[i] < 25) j++; }
+  else { while (j > 0 && cum[i] - cum[j] < 25) j--; }
+  if (j === i) return null;
+  return after ? bearing(pts[i][0],pts[i][1],pts[j][0],pts[j][1]) : bearing(pts[j][0],pts[j][1],pts[i][0],pts[i][1]);
+}
+function roundaboutText(net, exitN){
+  const a = Math.abs(net), ex = exitN && ORDINAL[exitN-1] ? `, ${ORDINAL[exitN-1]} exit` : '';
+  if (a <= 40) return {text: `at the roundabout, go straight ahead${ex}`, dir: 'straight'};
+  if (a < 140) return {text: `at the roundabout, turn ${net > 0 ? 'right' : 'left'}${ex}`, dir: net > 0 ? 'right' : 'left'};
+  return {text: `at the roundabout, go all the way around${ex}`, dir: 'uturn'};
+}
+function roadManeuvers(legs){
+  const pts = [], raw = [];
+  for (const leg of legs) {
+    const off = pts.length;
+    for (const p of decodePoly6(leg.shape)) pts.push(p);
+    for (const m of leg.maneuvers || []) raw.push(Object.assign({}, m, {b: m.begin_shape_index + off, e: (m.end_shape_index ?? m.begin_shape_index) + off}));
+  }
+  const cum = cumDist(pts), total = cum[cum.length-1], man = [];
+  for (const m of raw) {
+    if (!ROAD_TYPES.has(m.type)) continue;
+    const b = Math.min(m.b, pts.length-1), sAt = cum[b];
+    if (sAt < 15 || sAt > total - 15) continue;
+    if (m.type === 26) {                                 // roundabout: say which way the bus leaves it
+      const hin = headingNear(pts, cum, b, false), hout = headingNear(pts, cum, Math.min(m.e, pts.length-1), true);
+      const net = hin == null || hout == null ? 0 : ((hout - hin + 540) % 360) - 180;
+      const r = roundaboutText(net, m.roundabout_exit_count);
+      man.push({s: sAt, type: 'road', kind: 'roundabout', dir: r.dir, text: r.text});
+      continue;
+    }
+    const text = (m.instruction || '').replace(/\.\s*$/, '');
+    if (!text) continue;
+    const dir = RIGHT_TYPES.has(m.type) ? 'right' : LEFT_TYPES.has(m.type) ? 'left' : (m.type === 12 || m.type === 13) ? 'uturn' : 'straight';
+    man.push({s: sAt, type: 'road', dir, text: lowerFirst(text)});
+  }
+  return {pts, cum, man};
+}
+async function roadGuide(route){
+  const key = 'rg.road.' + route.id + '.' + route.pts.length;
+  const cached = store.get(key, null);
+  if (cached && cached.v === 1) return {route, src: 'road', pts: cached.pts, cum: cumDist(cached.pts), man: cached.man, s: null, endSaid: false};
+  const shape = []; let last = null;
+  for (const p of route.pts) {
+    if (!last || dist(last[0], last[1], p[0], p[1]) >= 3) { shape.push({lat: +p[0].toFixed(6), lon: +p[1].toFixed(6)}); last = p; }
+  }
+  const size = BUS_SIZE[settings.busType] || BUS_SIZE.single;
+  const req = {shape, costing: 'bus', shape_match: 'map_snap', costing_options: {bus: size},
+    trace_options: {search_radius: 30}, directions_options: {units: 'kilometers', language: 'en-US'}};
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
+  try {
+    const res = await fetch(MATCH_URL, {method: 'POST', body: JSON.stringify(req), signal: ctl.signal});
+    if (!res.ok) throw new Error('match ' + res.status);
+    const j = await res.json();
+    if (!j.trip || !j.trip.legs || !j.trip.legs.length) return null;
+    const R = roadManeuvers(j.trip.legs);
+    const routeLen = cumDist(route.pts).pop(), roadLen = R.cum[R.cum.length-1];
+    if (Math.abs(roadLen - routeLen) > Math.max(300, routeLen * 0.1)) return null;     // poor match: keep the shape guidance
+    const pts6 = R.pts.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]);
+    const val = JSON.stringify({v: 1, pts: pts6, man: R.man});
+    try { localStorage.setItem(key, val); }
+    catch (e) {                                          // phone storage full: drop older routes, try once more
+      try { Object.keys(localStorage).filter(k => k.startsWith('rg.road.')).forEach(k => localStorage.removeItem(k)); localStorage.setItem(key, val); } catch (e2) {}
+    }
+    return {route, src: 'road', pts: pts6, cum: cumDist(pts6), man: R.man, s: null, endSaid: false};
+  } catch (e) { return null; }
+  finally { clearTimeout(timer); }
 }
 function progressOn(G, lat, lon, windowed){
   const P = proj(lat), [px,py] = P(lat,lon); let best = {d: Infinity, s: 0};

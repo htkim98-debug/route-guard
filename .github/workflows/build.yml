@@ -19,6 +19,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
 
@@ -42,12 +43,72 @@ jobs:
           cp index.html sw.js site/
           touch site/.nojekyll
 
+      # ---- Turn guidance for every route, worked out here once instead of on the phone while driving,
+      # ---- and a check of every route against the road map (report: job summary + guide-report artifact).
+      # ---- If any of this fails, the app is still published and works out turns on the phone as before.
+      - name: Dates for caches
+        id: when
+        run: |
+          echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
+          echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
+
+      - name: Install the road map engine (Valhalla)
+        id: engine
+        continue-on-error: true
+        run: pip install -q pyvalhalla==3.9.3
+
+      - name: Restore the road map (rebuilt weekly)
+        id: roadmap
+        uses: actions/cache@v4
+        with:
+          path: valhalla
+          key: valhalla-nsw-v1-${{ steps.when.outputs.week }}
+
+      - name: Build the road map from OpenStreetMap
+        if: steps.roadmap.outputs.cache-hit != 'true' && steps.engine.outcome == 'success'
+        run: |
+          set +e
+          sudo apt-get install -y -qq osmium-tool > /dev/null
+          curl -fsSL --retry 3 -o australia.osm.pbf https://download.geofabrik.de/australia-oceania/australia-latest.osm.pbf \
+            && osmium extract -b 150.1,-35.1,152.5,-32.2 -s smart -o nsw.osm.pbf australia.osm.pbf \
+            && rm australia.osm.pbf \
+            && python3 scripts/build_guide.py tiles nsw.osm.pbf valhalla
+          if [ $? -ne 0 ]; then echo "::warning::Road map not built; turns will be worked out on the phone"; rm -rf valhalla; fi
+          rm -f australia.osm.pbf nsw.osm.pbf
+          du -sh valhalla 2>/dev/null || true
+
+      - name: Restore turn guidance worked out before
+        uses: actions/cache@v4
+        with:
+          path: guide-cache.json
+          key: guide-v1-${{ steps.when.outputs.month }}-${{ github.run_id }}
+          restore-keys: guide-v1-${{ steps.when.outputs.month }}-
+
+      - name: Turn guidance for every route, and check every route
+        if: steps.engine.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 200
+        run: |
+          if [ ! -f valhalla/valhalla.json ]; then echo "::warning::No road map; skipping"; exit 0; fi
+          python3 scripts/build_guide.py guide site/data valhalla guide-cache.json guide-report
+          cat guide-report/guide-report.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Save the route check report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: guide-report
+          path: guide-report
+          if-no-files-found: ignore
+          retention-days: 30
+
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
 
   deploy:
     needs: build
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment:
       name: github-pages

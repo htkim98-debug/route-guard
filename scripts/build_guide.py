@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Turn guidance for every route, worked out once at build time, plus a check of every route.
+
+Each route shape from the timetables is matched to OpenStreetMap roads with Valhalla (bus mode),
+the same way the app used to do on the phone while driving. The turns (street names, exits,
+"keep left", roundabouts) are written into the route files, so the phone needs no map server.
+The check lists routes where the road map can't follow the timetable line, or where the two are
+far apart (bus lanes, new roads, map errors): the places where guidance or off-route alarms may
+go wrong.
+
+Usage:
+  python3 scripts/build_guide.py tiles  <region.osm.pbf> <valhalla_dir>
+  python3 scripts/build_guide.py guide  <data_dir> <valhalla_dir> <cache.json> <report_dir>
+"""
+import bisect, glob, hashlib, json, math, multiprocessing as mp, os, subprocess, sys, time
+
+CHUNK_M = 8000            # match long routes in pieces of about this length
+DIFF_M = 35               # road map further than this from the timetable line ...
+DIFF_LEN = 100            # ... for at least this many metres is reported
+ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
+RIGHT = {9, 10, 11, 18, 20, 23}
+LEFT = {14, 15, 16, 19, 21, 24}
+ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
+CACHE_V = 1
+
+# ---------- geometry ----------
+def decode(s, p=1e5):
+    out, i, lat, lon = [], 0, 0, 0
+    while i < len(s):
+        vals = []
+        for _ in range(2):
+            r = sh = 0
+            while True:
+                b = ord(s[i]) - 63; i += 1
+                r |= (b & 31) << sh; sh += 5
+                if b < 32: break
+            vals.append(~(r >> 1) if r & 1 else r >> 1)
+        lat += vals[0]; lon += vals[1]
+        out.append((lat / p, lon / p))
+    return out
+
+def dist(a, b):
+    k = math.cos(math.radians((a[0] + b[0]) / 2))
+    return math.hypot((a[0] - b[0]) * 111320, (a[1] - b[1]) * 111320 * k)
+
+def cum_dist(pts):
+    c = [0.0]
+    for i in range(1, len(pts)): c.append(c[-1] + dist(pts[i - 1], pts[i]))
+    return c
+
+def bearing(a, b):
+    la1, la2, dl = math.radians(a[0]), math.radians(b[0]), math.radians(b[1] - a[1])
+    y = math.sin(dl) * math.cos(la2)
+    x = math.cos(la1) * math.sin(la2) - math.sin(la1) * math.cos(la2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360) % 360
+
+def turn(a, b):
+    return (b - a + 540) % 360 - 180
+
+def split_route(pts, cum):
+    """Cut points (indexes) about every CHUNK_M metres, on a straight stretch (same as the app)."""
+    total = cum[-1]
+    if total <= CHUNK_M * 1.25: return [0, len(pts) - 1]
+    cuts, target = [0], CHUNK_M
+    while target < total - CHUNK_M * 0.5:
+        i = next((k for k, c in enumerate(cum) if c >= target), len(pts) - 1); pick = i
+        k = i
+        while k < len(pts) - 1 and cum[k] < target + 1500:
+            a = b = k
+            while a > 0 and cum[k] - cum[a] < 60: a -= 1
+            while b < len(pts) - 1 and cum[b] - cum[k] < 60: b += 1
+            if a != k and b != k and abs(turn(bearing(pts[a], pts[k]), bearing(pts[k], pts[b]))) < 8:
+                pick = k; break
+            k += 1
+        if pick <= cuts[-1]: break
+        cuts.append(pick); target = cum[pick] + CHUNK_M
+    cuts.append(len(pts) - 1)
+    return cuts
+
+class Line:
+    """A polyline in local metres, to find where a point lies along it."""
+    def __init__(self, pts):
+        self.lat0 = pts[0][0]; self.k = math.cos(math.radians(self.lat0)) * 111320
+        self.xy = [(p[1] * self.k, p[0] * 111320) for p in pts]
+        self.cum = cum_dist(pts)
+    def locate(self, p, s_min=-1e9, s_max=1e9):
+        px, py = p[1] * self.k, p[0] * 111320
+        best = (1e18, 0.0)
+        lo = max(0, bisect.bisect_left(self.cum, s_min) - 1)
+        hi = min(len(self.xy) - 1, bisect.bisect_right(self.cum, s_max) + 1)
+        for i in range(lo, hi):
+            (ax, ay), (bx, by) = self.xy[i], self.xy[i + 1]
+            dx, dy = bx - ax, by - ay; L2 = dx * dx + dy * dy
+            t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / L2)) if L2 else 0.0
+            d = math.hypot(px - ax - t * dx, py - ay - t * dy)
+            if d < best[0]: best = (d, self.cum[i] + t * (self.cum[i + 1] - self.cum[i]))
+        return best      # (distance from the line, position along it)
+
+def heading_near(pts, cum, i, after):
+    j = i
+    if after:
+        while j < len(pts) - 1 and cum[j] - cum[i] < 25: j += 1
+    else:
+        while j > 0 and cum[i] - cum[j] < 25: j -= 1
+    if j == i: return None
+    return bearing(pts[i], pts[j]) if after else bearing(pts[j], pts[i])
+
+def roundabout_text(net, exit_n):
+    a = abs(net); ex = f", {ORDINAL[exit_n - 1]} exit" if exit_n and 0 < exit_n <= len(ORDINAL) else ""
+    if a <= 40: return f"at the roundabout, go straight ahead{ex}", "s"
+    if a < 140: return f"at the roundabout, turn {'right' if net > 0 else 'left'}{ex}", "r" if net > 0 else "l"
+    return f"at the roundabout, go all the way around{ex}", "u"
+
+# ---------- matching ----------
+ACTOR = None
+def init_worker(cfg):
+    global ACTOR
+    from valhalla import Actor
+    ACTOR = Actor(cfg)
+
+def match_piece(piece, radius=30):
+    shape, last = [], None
+    for k, p in enumerate(piece):
+        if last is None or k == len(piece) - 1 or dist(last, p) >= 3:
+            shape.append({"lat": round(p[0], 6), "lon": round(p[1], 6)}); last = p
+    req = {"shape": shape, "costing": "bus", "shape_match": "map_snap",
+           "costing_options": {"bus": {"height": 3.5, "width": 2.55}},
+           "trace_options": {"search_radius": radius}, "directions_options": {"units": "kilometers", "language": "en-US"}}
+    r = ACTOR.trace_route(json.dumps(req))
+    j = json.loads(r) if isinstance(r, str) else r
+    legs = (j.get("trip") or {}).get("legs") or []
+    if not legs: raise ValueError("empty answer")
+    pts, raw = [], []
+    for leg in legs:
+        off = len(pts)
+        pts += decode(leg["shape"], 1e6)
+        for m in leg.get("maneuvers", []):
+            raw.append(dict(m, b=m["begin_shape_index"] + off, e=m.get("end_shape_index", m["begin_shape_index"]) + off))
+    return pts, raw
+
+def guide_route(item):
+    """Turn list for one route shape: [[s, dir, text], ...] along the timetable line, plus problems."""
+    rid, poly = item
+    t0 = time.time()
+    pts = decode(poly)
+    cum = cum_dist(pts); total = cum[-1]
+    cuts = split_route(pts, cum)
+    man, miss, issues = [], [], []
+    for c in range(len(cuts) - 1):
+        a, b = cuts[c], cuts[c + 1]
+        piece = pts[a:b + 1]; s0 = cum[a]
+        line = Line(piece); want = line.cum[-1]
+        try:
+            for radius in (30, 75):          # wider search when the line is off the road (bus lanes, new roads)
+                try:
+                    rp, raw = match_piece(piece, radius)
+                    rc = cum_dist(rp)
+                    if abs(rc[-1] - want) > max(300, want * 0.1):
+                        raise ValueError(f"poor match ({round(rc[-1])} m vs {round(want)} m)")
+                    break
+                except Exception:          # noqa: BLE001
+                    if radius == 75: raise
+        except Exception as e:      # noqa: BLE001 - any failure: this stretch keeps route-shape guidance
+            msg = str(e).splitlines()[0][:160] if str(e) else type(e).__name__
+            miss.append([round(s0), round(cum[b])])
+            issues.append({"kind": "no_match", "km": round(s0 / 1000, 1), "to_km": round(cum[b] / 1000, 1),
+                           "lat": round(piece[0][0], 5), "lon": round(piece[0][1], 5), "detail": msg})
+            continue
+        # where the road map runs far from the timetable line (sampled about every 20 m)
+        run_start = run_max = None; prev_s = 0.0; lastc = -1e9
+        for i, p in enumerate(rp):
+            if rc[i] - lastc < 20 and i != len(rp) - 1: continue
+            lastc = rc[i]
+            d, s = line.locate(p, prev_s - 200, prev_s + 800)
+            prev_s = max(prev_s, s) if d < DIFF_M * 3 else prev_s
+            if d > DIFF_M:
+                if run_start is None: run_start, run_max, run_at = rc[i], d, p
+                if d > run_max: run_max, run_at = d, p
+            elif run_start is not None:
+                if rc[i] - run_start >= DIFF_LEN:
+                    issues.append({"kind": "differs", "km": round((s0 + s) / 1000, 1), "lat": round(run_at[0], 5),
+                                   "lon": round(run_at[1], 5), "detail": f"road map up to {round(run_max)} m from the route line for {round(rc[i] - run_start)} m"})
+                run_start = None
+        # turns, placed along the timetable line
+        cursor = 0.0
+        for m in raw:
+            if m["type"] not in ROAD_TYPES: continue
+            bi = min(m["b"], len(rp) - 1)
+            d, s = line.locate(rp[bi], cursor - 50, cursor + 3000)
+            if d > 150: d, s = line.locate(rp[bi])
+            cursor = max(cursor, s); sg = s0 + s
+            if sg < 15 or sg > total - 15: continue
+            if m["type"] == 26:
+                hin = heading_near(rp, rc, bi, False)
+                hout = heading_near(rp, rc, min(m["e"], len(rp) - 1), True)
+                net = 0 if hin is None or hout is None else turn(hin, hout)
+                text, dr = roundabout_text(net, m.get("roundabout_exit_count"))
+                man.append([round(sg), dr, text]); continue
+            text = (m.get("instruction") or "").rstrip().rstrip(".")
+            if not text: continue
+            dr = "r" if m["type"] in RIGHT else "l" if m["type"] in LEFT else "u" if m["type"] in (12, 13) else "s"
+            man.append([round(sg), dr, text[0].lower() + text[1:]])
+    man.sort(key=lambda x: x[0])
+    return rid, {"v": CACHE_V, "ok": len(miss) < len(cuts) - 1, "man": man, "miss": miss, "issues": issues,
+                 "sec": round(time.time() - t0, 2)}
+
+# ---------- commands ----------
+def write_config(vdir):
+    from valhalla import get_config
+    vdir = os.path.abspath(vdir)
+    os.makedirs(os.path.join(vdir, "tiles"), exist_ok=True)
+    cfg = get_config(tile_extract="", tile_dir=os.path.join(vdir, "tiles"), verbose=False)
+    cfg["mjolnir"]["admin"] = os.path.join(vdir, "admins.sqlite")
+    path = os.path.join(vdir, "valhalla.json")
+    with open(path, "w") as f: json.dump(cfg, f, indent=1)
+    return path
+
+def cmd_tiles(pbf, vdir):
+    cfg = write_config(vdir)
+    if subprocess.run(["valhalla_build_admins", "-c", cfg, pbf]).returncode:     # only for country rules
+        print("::warning::valhalla_build_admins failed; building the road map without it")
+    subprocess.run(["valhalla_build_tiles", "-c", cfg, pbf], check=True)
+    n = sum(len(f) for _, _, f in os.walk(os.path.join(vdir, "tiles")))
+    print(f"road map ready: {n} tiles")
+
+def cmd_guide(data_dir, vdir, cache_path, report_dir):
+    cfg = write_config(vdir)
+    try:
+        with open(cache_path) as f: cache = json.load(f)
+    except (OSError, ValueError):
+        cache = {}
+    files = sorted(f for f in glob.glob(os.path.join(data_dir, "nsw", "*", "*.json")) if not f.endswith("index.json"))
+    work, where = {}, {}
+    for fn in files:
+        with open(fn) as f: d = json.load(f)
+        for v in d["directions"]:
+            key = v["id"] + "|" + hashlib.sha1(v["poly"].encode()).hexdigest()[:12]
+            where.setdefault(key, []).append((fn, d["city"], d["bus"], v["headsign"]))
+            c = cache.get(key)
+            if not (c and c.get("v") == CACHE_V): work[key] = v["poly"]
+    print(f"{len(where)} route shapes, {len(where) - len(work)} from cache, {len(work)} to match")
+    t0 = time.time(); done = 0
+    procs = max(1, os.cpu_count() or 1)
+    with mp.Pool(procs, initializer=init_worker, initargs=(cfg,)) as pool:
+        for key, res in pool.imap_unordered(guide_route, list(work.items()), chunksize=4):
+            cache[key] = res; done += 1
+            if done % 250 == 0 or done == len(work):
+                print(f"  {done}/{len(work)} matched, {round(time.time() - t0)} s", flush=True)
+    keep = {k: cache[k] for k in where if k in cache}       # drop shapes no longer in the timetables
+    tmp = cache_path + ".tmp"
+    with open(tmp, "w") as f: json.dump(keep, f, separators=(",", ":"))
+    os.replace(tmp, cache_path)
+
+    # write the turns into the route files
+    for fn in files:
+        with open(fn) as f: d = json.load(f)
+        for v in d["directions"]:
+            key = v["id"] + "|" + hashlib.sha1(v["poly"].encode()).hexdigest()[:12]
+            c = keep.get(key)
+            if c and c["ok"]:
+                v["guide"] = {"man": c["man"]}
+                if c["miss"]: v["guide"]["miss"] = c["miss"]
+        with open(fn, "w") as f: json.dump(d, f, separators=(",", ":"))
+
+    # report
+    os.makedirs(report_dir, exist_ok=True)
+    rows, n_ok, n_part, n_none = [], 0, 0, 0
+    for key, places in where.items():
+        c = keep.get(key)
+        if not c: continue
+        if not c["ok"]: n_none += 1
+        elif c["miss"]: n_part += 1
+        else: n_ok += 1
+        for fn, city, bus, head in places[:1]:
+            for i in c["issues"]:
+                rows.append(dict(i, city=city, bus=bus, to=head, id=key.split("|")[0]))
+    rows.sort(key=lambda r: (r["city"], len(r["bus"]), r["bus"], r["to"], r["km"]))
+    summary = {"shapes": len(where), "full": n_ok, "partly": n_part, "none": n_none,
+               "no_match": sum(r["kind"] == "no_match" for r in rows), "differs": sum(r["kind"] == "differs" for r in rows),
+               "minutes": round((time.time() - t0) / 60, 1)}
+    with open(os.path.join(report_dir, "guide-report.json"), "w") as f:
+        json.dump({"summary": summary, "problems": rows}, f, indent=0)
+    lines = ["## Turn guidance check", "",
+             f"- Route shapes: **{summary['shapes']}** — road map for the whole route: **{n_ok}**, "
+             f"for part of it: **{n_part}**, not at all: **{n_none}**",
+             f"- Stretches the road map can't follow: **{summary['no_match']}**",
+             f"- Places where the road map is far from the route line: **{summary['differs']}**", "",
+             "| City | Bus | Towards | km | Problem | Map |", "|---|---|---|---|---|---|"]
+    for r in rows[:300]:
+        what = ("Can't follow the road map (km %s–%s): %s" % (r["km"], r["to_km"], r["detail"])) if r["kind"] == "no_match" else r["detail"]
+        lines.append(f"| {r['city']} | {r['bus']} | {r['to']} | {r['km']} | {what} | "
+                     f"[map](https://www.openstreetmap.org/?mlat={r['lat']}&mlon={r['lon']}#map=18/{r['lat']}/{r['lon']}) |")
+    if len(rows) > 300: lines.append(f"\n…and {len(rows) - 300} more in guide-report.json")
+    with open(os.path.join(report_dir, "guide-report.md"), "w") as f: f.write("\n".join(lines) + "\n")
+    print(json.dumps(summary))
+
+if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "tiles": cmd_tiles(sys.argv[2], sys.argv[3])
+    elif len(sys.argv) == 6 and sys.argv[1] == "guide": cmd_guide(*sys.argv[2:])
+    else: sys.exit(__doc__)

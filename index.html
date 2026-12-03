@@ -511,7 +511,7 @@ async function fetchOfficial(bus){
     if (!res.ok) throw new Error('server ' + res.status);
     const j = await res.json();
     return (j.directions || []).map(v => ({id: v.id, city: city.id, bus, src:'official', dest: v.headsign, from:'',
-      desc: v.desc, main: v.main, dir: v.dir, trips: v.trips, school: !!v.school, pts: decodePoly(v.poly)})).filter(r => r.pts.length > 1);
+      desc: v.desc, main: v.main, dir: v.dir, trips: v.trips, school: !!v.school, guide: v.guide || null, pts: decodePoly(v.poly)})).filter(r => r.pts.length > 1);
   } finally { clearTimeout(timer); }
 }
 let findMode = 'drive', found = [];
@@ -807,6 +807,17 @@ function makeGuide(route){
   if (route.road) {                                   // charter: turns already come from the road map
     const R = {route, src: 'road', pts: route.pts, cum: routeCum(route), man: route.road.man.map(m => Object.assign({}, m)), s: null, endSaid: false};
     showGuideSrc(R); return R;
+  }
+  if (route.guide && route.guide.man) {                // worked out at build time from the road map
+    const DIRS = {l: 'left', r: 'right', s: 'straight', u: 'uturn'};
+    const miss = route.guide.miss || [];
+    const man = route.guide.man.map(([s, d, text]) => ({s, type: 'road', dir: DIRS[d] || 'straight', text, kind: text.startsWith('at the roundabout') ? 'roundabout' : undefined}));
+    if (miss.length) {                                 // stretches the road map couldn't follow: route shape there
+      findManeuvers(route.pts).forEach(m => { if (miss.some(([a, b]) => m.s >= a && m.s <= b)) man.push(m); });
+      man.sort((a, b) => a.s - b.s);
+    }
+    const R = {route, src: miss.length ? 'mixed' : 'road', pts: route.pts, cum: routeCum(route), man, s: null, endSaid: false};
+    showGuideSrc(R); logEvent('guide', 'Turns prepared in advance (no map server needed)'); return R;
   }
   const G = {route, src: 'shape', pts: route.pts, cum: cumDist(route.pts), man: findManeuvers(route.pts), s: null, endSaid: false};
   showGuideSrc(G);

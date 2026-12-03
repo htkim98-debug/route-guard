@@ -265,7 +265,8 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
       <h2 id="logTitle" style="margin:0"></h2>
       <p class="hint" id="logMeta"></p>
       <div class="row">
-        <button class="btn primary" id="logShare">Share log</button>
+        <button class="btn primary" id="logCopy">Copy log</button>
+        <button class="btn" id="logShare">Share log</button>
         <button class="btn" id="logDel">Delete this trip</button>
       </div>
       <p class="hint" id="logShareMsg" role="status"></p>
@@ -1276,6 +1277,21 @@ document.querySelector('#home header h1').addEventListener('click', () => {
 });
 $('logsBack').addEventListener('click', () => { if (!$('logDetail').hidden) showLogs(); else show('home'); });
 $('logShare').addEventListener('click', () => openTrip && shareTrip(openTrip));
+$('logCopy').addEventListener('click', async () => {
+  if (!openTrip) return;
+  const text = tripText(openTrip), msg = $('logShareMsg');
+  let ok = false;
+  try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
+  if (!ok) {                                            // older browsers: copy through a hidden text box
+    try {
+      const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', '');
+      ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(ta);
+      ta.select(); ok = document.execCommand('copy'); ta.remove();
+    } catch (e) {}
+  }
+  msg.textContent = ok ? 'Copied. Paste it into the chat (press and hold, then Paste).' : 'Could not copy. Use Share log instead.';
+  if (ok) vibrate(60);
+});
 $('logDel').addEventListener('click', () => {
   if (!openTrip || !confirm('Delete this trip log?')) return;
   store.set(LOG_KEY, loadTrips().filter(t => t.id !== openTrip.id)); showLogs();

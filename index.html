@@ -926,7 +926,17 @@ async function roadGuide(route){
   for (let c = 0; c < cuts.length - 1; c++) {
     const piece = route.pts.slice(cuts[c], cuts[c+1] + 1);
     let R;
-    try { R = await matchPiece(piece); ok++; }
+    try {
+      try { R = await matchPiece(piece); }
+      catch (e1) {                                        // busy server or weak signal: one more try
+        if (!/fetch|timed out|HTTP (429|5\d\d)|^5\d\d /i.test(e1.message)) throw e1;
+        logEvent('guide', `Road map km ${(cum[cuts[c]]/1000).toFixed(1)}: ${e1.message}, trying again`);
+        await new Promise(r => setTimeout(r, 3000));
+        if (!S.on) return null;
+        R = await matchPiece(piece);
+      }
+      ok++;
+    }
     catch (e) {
       failed++; if (/fetch|timed out/i.test(e.message)) netFail = true;
       logEvent('guide', `Road map not available for km ${(cum[cuts[c]]/1000).toFixed(1)}–${(cum[cuts[c+1]]/1000).toFixed(1)}: ${e.message}`);
@@ -1566,13 +1576,15 @@ function onFix(lat, lon, acc, speed, heading){
   $('dist').textContent = `${Math.round(nb.d)} m from route`;
 
   /* Wide roads (motorways, bridges, 8-lane roads): the official route line can be 20-40 m from the lane
-     the bus is in. Moving along the route at speed within 50 m is not off route. A wrong turn or exit
+     the bus is in. Moving along the route (over 15 km/h, same direction) within 50 m is not off route. A wrong turn or exit
      changes direction or moves further away, and is still caught. */
   let over = nb.d > thr;
-  const alongRoute = over && nb.d <= PARALLEL_MAX && S.heading != null && speed != null && speed > 8 && (() => {
-    const a = nb.r.pts[nb.i], b = nb.r.pts[nb.i+1];
-    const rb = bearing(a[0], a[1], b[0], b[1]);
-    return Math.abs(((S.heading - rb + 540) % 360) - 180) <= 15;
+  const alongRoute = over && nb.d <= PARALLEL_MAX && S.heading != null && speed != null && speed > 4 && (() => {
+    const P = nb.r.pts; let a = nb.i, b = nb.i + 1;      // route direction over about 30 m each way
+    while (a > 0 && dist(P[a][0], P[a][1], P[nb.i][0], P[nb.i][1]) < 30) a--;
+    while (b < P.length - 1 && dist(P[b][0], P[b][1], P[nb.i][0], P[nb.i][1]) < 30) b++;
+    const rb = bearing(P[a][0], P[a][1], P[b][0], P[b][1]);
+    return Math.abs(((S.heading - rb + 540) % 360) - 180) <= 20;
   })();
   if (alongRoute) {
     over = false;

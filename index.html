@@ -142,6 +142,13 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
       <button class="btn link" id="btnBack">← Change bus number</button>
       <p class="attr" id="attr">Route data © OpenStreetMap contributors</p>
     </div>
+    <div class="field">
+      <label for="busType">Bus type (for directions back to the route)</label>
+      <select id="busType">
+        <option value="single">Single deck or articulated (3.5 m high)</option>
+        <option value="double">Double deck (4.4 m high)</option>
+      </select>
+    </div>
     <label class="toggle" for="guideToggle" style="text-transform:none;letter-spacing:0;font-size:15px;color:var(--ink)"><input type="checkbox" id="guideToggle"> Turn-by-turn voice guidance</label>
     <p class="hint">You can start anywhere along the route, including a stop in the middle. The app finds your place on the route and works out your direction once the bus starts moving.</p>
     <div class="row">
@@ -258,7 +265,7 @@ if (!Array.isArray(routes) || !routes.length) {
 }
 routes.forEach(r => { if (!r.city) r.city = 'sydney'; });
 const saveRoutes = () => store.set('rg.routes2', routes);
-const settings = Object.assign({thr:20, rep:20, guide:true}, store.get('rg.settings', {}));
+const settings = Object.assign({thr:20, rep:20, guide:true, busType:'single'}, store.get('rg.settings', {}));
 $('thr').value = settings.thr; $('rep').value = settings.rep;
 ['thr','rep'].forEach(k => $(k).addEventListener('change', () => {
   const v = Number($(k).value);
@@ -726,6 +733,8 @@ function guide(lat, lon, speed){
   }
 }
 $('guideToggle').checked = !!settings.guide;
+$('busType').value = settings.busType;
+$('busType').addEventListener('change', () => { settings.busType = $('busType').value; store.set('rg.settings', settings); });
 $('guideToggle').addEventListener('change', () => { settings.guide = $('guideToggle').checked; store.set('rg.settings', settings); });
 
 /* ---------- Drive logic ---------- */
@@ -770,31 +779,30 @@ function routeDistance(lat, lon){
   list.forEach(r => { const nb = nearest(r.pts, lat, lon); if (!best || nb.d < best.d) best = nb; });
   return best;
 }
-/* ---------- Way back to the route (road directions from OSRM, OpenStreetMap road data) ----------
-   When the bus is off the route, ask a road router for a path back to a point a little further along
-   the route, then announce it step by step with street names. Without internet it falls back to
-   "The route is on your left/right". */
-const OSRM_URL = 'https://router.project-osrm.org/route/v1/driving/';
+/* ---------- Way back to the route (bus routing from Valhalla, OpenStreetMap road data) ----------
+   When the bus is off the route, ask Valhalla for a way back that a bus may legally use (bus access,
+   bus lanes) and that fits its height and width, to a point a little further along the route.
+   No car routing is used: without an answer the app only says "The route is on your left/right". */
+const ROUTER_URL = 'https://valhalla1.openstreetmap.de/route';
 const REJOIN_AHEAD = 300;      // rejoin the route this far beyond where the bus left it
 const REPLAN_MS = 10000;       // ask again at most every 10 s
-const ORD = ['', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth'];
-function osrmText(st){
-  const m = st.maneuver || {}, mod = m.modifier || 'straight';
-  const onto = st.name ? ` onto ${st.name}` : (st.ref ? ` onto ${st.ref}` : '');
-  const turn = mod === 'uturn' ? 'make a U-turn' : mod === 'straight' ? 'go straight ahead' : `turn ${mod}`;
-  switch (m.type) {
-    case 'depart': case 'arrive': case 'notification': case 'exit roundabout': case 'exit rotary': return null;
-    case 'roundabout': case 'rotary':
-      return m.exit ? `at the roundabout, take the ${ORD[m.exit] || m.exit + 'th'} exit${onto}` : `at the roundabout, ${turn}${onto}`;
-    case 'roundabout turn': return `at the roundabout, ${turn}${onto}`;
-    case 'merge': return `merge${onto}`;
-    case 'fork': return `keep ${mod.includes('left') ? 'left' : 'right'}${onto}`;
-    case 'on ramp': case 'off ramp': return `take the ramp${onto}`;
-    case 'end of road': return `at the end of the road, ${turn}${onto}`;
-    case 'continue': case 'new name': return mod === 'straight' || mod.startsWith('slight') ? null : `${turn}${onto}`;
-    default: return mod === 'straight' ? null : `${turn}${onto}`;
+const BUS_SIZE = {single: {height: 3.5, width: 2.55}, double: {height: 4.4, width: 2.55}};
+const SKIP_TYPES = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 22, 27]);   // start, arrive, continue, "becomes", stay straight, leave roundabout
+const RIGHT_TYPES = new Set([9, 10, 11, 18, 20, 23]), LEFT_TYPES = new Set([14, 15, 16, 19, 21, 24]);
+function decodePoly6(str){
+  const pts = []; let i = 0, lat = 0, lon = 0;
+  while (i < str.length) {
+    for (const k of [0, 1]) {
+      let shift = 0, res = 0, b;
+      do { b = str.charCodeAt(i++) - 63; res |= (b & 0x1f) << shift; shift += 5; } while (b >= 0x20);
+      const v = (res & 1) ? ~(res >> 1) : (res >> 1);
+      if (k === 0) lat += v; else lon += v;
+    }
+    pts.push([lat / 1e6, lon / 1e6]);
   }
+  return pts;
 }
+const lowerFirst = t => t.charAt(0).toLowerCase() + t.slice(1);
 function pointAlong(r, s){
   const c = routeCum(r), P = r.pts; s = Math.max(0, Math.min(s, c[c.length-1]));
   let i = c.findIndex(x => x >= s); if (i < 1) i = 1;
@@ -811,25 +819,29 @@ function rejoinTarget(lat, lon){
 async function planDetour(lat, lon){
   if (S.detourBusy || Date.now() - (S.detourAt || 0) < REPLAN_MS) return;
   S.detourBusy = true; S.detourAt = Date.now();
-  const tgt = rejoinTarget(lat, lon);
-  const bear = S.heading != null ? `&bearings=${Math.round((S.heading + 360) % 360)},60;` : '';
-  const url = `${OSRM_URL}${lon.toFixed(6)},${lat.toFixed(6)};${tgt[1].toFixed(6)},${tgt[0].toFixed(6)}?overview=full&geometries=geojson&steps=true${bear}`;
-  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 8000);
+  const tgt = rejoinTarget(lat, lon), size = BUS_SIZE[settings.busType] || BUS_SIZE.single;
+  const from = {lat: +lat.toFixed(6), lon: +lon.toFixed(6)};
+  if (S.heading != null) { from.heading = Math.round((S.heading + 360) % 360); from.heading_tolerance = 60; }
+  const req = {locations: [from, {lat: +tgt[0].toFixed(6), lon: +tgt[1].toFixed(6)}],
+    costing: 'bus', costing_options: {bus: size}, units: 'kilometers', language: 'en-US'};
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 10000);
   try {
-    const res = await fetch(url, {signal: ctl.signal});
+    const res = await fetch(ROUTER_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), {signal: ctl.signal});
     if (!res.ok) throw new Error('router ' + res.status);
-    const j = await res.json(); const rt = j.routes && j.routes[0];
-    if (!rt || !S.offRoute || S.finished) return;
-    const line = rt.geometry.coordinates.map(c => [c[1], c[0]]);
+    const j = await res.json(); const leg = j.trip && j.trip.legs && j.trip.legs[0];
+    if (!leg || !S.offRoute || S.finished) return;
+    const line = decodePoly6(leg.shape);
     const G = {pts: line, cum: cumDist(line), s: null, man: []};
-    for (const st of rt.legs[0].steps) {
-      const text = osrmText(st); if (!text) continue;
-      const loc = st.maneuver.location, pr = progressOn(G, loc[1], loc[0], false);
-      G.man.push({s: pr.s, text, dir: (st.maneuver.modifier || '').includes('left') ? 'left' : (st.maneuver.modifier || '').includes('right') ? 'right' : (st.maneuver.modifier === 'uturn' ? 'uturn' : 'straight')});
+    for (const m of leg.maneuvers) {
+      if (SKIP_TYPES.has(m.type)) continue;
+      const text = (m.verbal_pre_transition_instruction || m.instruction || '').replace(/\.\s*$/, '');
+      if (!text) continue;
+      G.man.push({s: G.cum[Math.min(m.begin_shape_index, G.cum.length-1)], text: lowerFirst(text),
+        dir: RIGHT_TYPES.has(m.type) ? 'right' : LEFT_TYPES.has(m.type) ? 'left' : (m.type === 12 || m.type === 13) ? 'uturn' : 'straight'});
     }
     G.total = G.cum[G.cum.length-1]; G.offCount = 0;
     S.detour = G; S.detourNew = true;
-  } catch (e) { /* no internet or router busy: keep the left/right hint */ }
+  } catch (e) { /* no internet, router busy or no bus-legal way found: keep the left/right hint */ }
   finally { clearTimeout(timer); S.detourBusy = false; }
 }
 function detourInstruction(G, d){
@@ -1024,7 +1036,7 @@ $('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
 })();
 
 saveRoutes(); show(city ? 'home' : 'city');
-window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, osrmText, routes: () => routes };
+window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, routes: () => routes };
 })();
 </script>
 </body>

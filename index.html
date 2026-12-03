@@ -85,7 +85,8 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
   padding:calc(20px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) calc(20px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));
   background:var(--ok-bg);transition:background .3s}
 #drive.off{background:var(--bad-bg)}
-#drive.wait{background:var(--bg)}
+#drive.wait,#drive.end{background:var(--bg)}
+#drive.end #status{color:var(--accent);font-size:clamp(36px,10vw,72px)}
 #busTag{font-family:var(--display);font-weight:900;font-size:28px;background:var(--ink);color:var(--bg);padding:6px 16px;border-radius:10px}
 #dirTag{font-size:16px;color:var(--muted);margin-top:-8px}
 #status{font-family:var(--display);font-weight:900;font-size:clamp(44px,13vw,96px);line-height:1;margin:0;color:var(--ok)}
@@ -204,6 +205,7 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
   <div id="turn" hidden><span class="arrow" id="turnArrow">↑</span><span id="turnText">Follow the route</span></div>
   <div class="meta"><span id="acc">GPS ± — m</span><span id="spd">— km/h</span></div>
   <div class="drive-btns">
+    <button class="btn primary" id="btnNext" hidden>Next trip</button>
     <button class="btn" id="btnLock">Lock screen</button>
     <button class="btn" id="btnStop">Stop</button>
   </div>
@@ -706,7 +708,6 @@ function guide(lat, lon, speed){
   const total = G.cum[G.cum.length-1];
   if (G.s > total - 40) {
     showTurn('■', 'End of route');
-    if (!G.endSaid && sayGuide('You have reached the end of the route.')) G.endSaid = true;
     return;
   }
   G.man.forEach(m => { if (m.s < G.s - 15) m.passed = true; });
@@ -766,7 +767,36 @@ function routeDistance(lat, lon){
   list.forEach(r => { const nb = nearest(r.pts, lat, lon); if (!best || nb.d < best.d) best = nb; });
   return best;
 }
+/* ---------- End of trip ----------
+   The route line stops at the last stop. Once the bus has been on the last part of the route,
+   leaving the line (e.g. driving past the final stop to the layover) ends the trip instead of
+   sounding off-route alarms. */
+const END_ZONE = 250;     // metres before the end of the route
+const MIN_TRAVEL = 300;   // must have driven this far along the route first (loop routes start where they end)
+function routeCum(r){ return r._cum || (r._cum = cumDist(r.pts)); }
+function atRouteEnd(lat, lon, margin){
+  const list = S.route ? [S.route] : S.cands; let any = false;
+  for (const r of list) {
+    const nb = nearest(r.pts, lat, lon);
+    if (nb.d > settings.thr * 1.5) continue;              // not on this variant
+    const c = routeCum(r), along = c[nb.i] + nb.t * (c[nb.i+1] - c[nb.i]);
+    if (along < c[c.length-1] - margin) return false;      // still mid-way on a variant we are following
+    any = true;
+  }
+  return any;
+}
+function finishTrip(){
+  S.finished = true; S.offRoute = false;
+  const d = $('drive'); d.classList.remove('off','wait'); d.classList.add('end');
+  $('status').textContent = 'END OF ROUTE';
+  $('detail').textContent = 'Trip finished. Off-route alerts are off.';
+  $('dist').textContent = ''; $('turn').hidden = true; $('btnNext').hidden = false;
+  vibrate([200,150,200]);
+  say(`End of route. Bus ${S.bus}. Alerts are off.`);
+}
+
 function onFix(lat, lon, acc, speed, heading){
+  if (S.finished) return;
   const thr = settings.thr;
   $('acc').textContent = `GPS ± ${Math.round(acc)} m`;
   $('spd').textContent = speed != null && isFinite(speed) ? `${Math.round(speed*3.6)} km/h` : '— km/h';
@@ -794,6 +824,13 @@ function onFix(lat, lon, acc, speed, heading){
   }
   chooseDirection(lat, lon);
 
+  if (nb.d <= thr) {
+    if (S.lastOn) S.travelled += dist(S.lastOn[0], S.lastOn[1], lat, lon);
+    S.lastOn = [lat, lon];
+    if (!S.nearEnd && S.travelled >= MIN_TRAVEL && atRouteEnd(lat, lon, END_ZONE)) S.nearEnd = true;
+  }
+  if (S.nearEnd && (nb.d > thr || atRouteEnd(lat, lon, 15))) { finishTrip(); return; }
+
   const now = Date.now();
   if (!S.offRoute && S.overCount >= CONFIRM_FIXES) {
     S.offRoute = true; S.lastAlert = now; setView('off');
@@ -806,7 +843,7 @@ function onFix(lat, lon, acc, speed, heading){
   else guide(lat, lon, speed);
 }
 function setView(v){
-  const d = $('drive'); d.classList.remove('off','wait');
+  const d = $('drive'); d.classList.remove('off','wait','end');
   if (v === 'off') { d.classList.add('off'); $('status').textContent = 'OFF ROUTE'; }
   else if (v === 'on') { $('status').textContent = 'ON ROUTE'; $('detail').textContent = 'You are on the route.'; }
   else { d.classList.add('wait'); $('status').textContent = 'FINDING ROUTE'; }
@@ -818,12 +855,14 @@ function start(bus, sim, cands, chosen){
   if (!cands || !cands.length) return;
   unlockAudio(); vibrate(100);
   say(sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
-  Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen, joined:false, offRoute:false,
+  Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
+    finished:false, nearEnd:false, travelled:0, lastOn:null, joined:false, offRoute:false,
     overCount:0, underCount:0, lastAlert:0, prev:null, heading:null});
   $('busTag').textContent = bus; $('sim-tag').hidden = !sim;
   $('dirTag').textContent = S.route ? (S.route.dest ? `Towards ${S.route.dest}` : '') : `Direction: detecting (${cands.length} directions saved)`;
   $('dist').textContent = '— m'; $('detail').textContent = sim ? 'Simulating a drive that starts mid-route…' : 'Waiting for GPS…';
-  S.guide = S.route ? makeGuide(S.route) : null; $('turn').hidden = true;
+  S.guide = S.route ? makeGuide(S.route) : null; $('turn').hidden = true; $('btnNext').hidden = true;
+  $('drive').classList.remove('end');
   show('drive'); setView('wait'); keepAwake();
   if (sim) runSim(chosen || cands[0]);
   else if ('geolocation' in navigator) {
@@ -844,6 +883,7 @@ function stop(){
 $('btnStart').addEventListener('click', () => findRoute('drive'));
 $('btnSim').addEventListener('click', () => { if (!normBus($('busIn').value) && busList()[0]) $('busIn').value = busList()[0]; findRoute('sim'); });
 $('btnStop').addEventListener('click', stop);
+$('btnNext').addEventListener('click', () => { const sim = !$('sim-tag').hidden; stop(); findRoute(sim ? 'sim' : 'drive'); });
 
 /* Simulation: starts at 30% along the route (a middle stop), detours 45 m sideways between 55% and 70%. */
 function runSim(route){

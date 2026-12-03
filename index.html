@@ -699,10 +699,10 @@ if ('serviceWorker' in navigator && window.isSecureContext) {
 function askNotify(){
   try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch(e){}
 }
-function notifyAlert(body){
+function notifyAlert(body, title){
   try {
     if (!swReg || !('Notification' in window) || Notification.permission !== 'granted') return false;
-    swReg.showNotification('Route Guard: OFF ROUTE', {body, tag: 'rg-alert', renotify: true, silent: false,
+    swReg.showNotification(title || 'Route Guard: OFF ROUTE', {body, tag: 'rg-alert', renotify: true, silent: false,
       requireInteraction: false, vibrate: BUZZ5});
     return true;
   } catch(e){ return false; }
@@ -1695,9 +1695,27 @@ function setView(v){
   else { d.classList.add('wait'); $('status').textContent = 'FINDING ROUTE'; }
 }
 async function keepAwake(){ try { if ('wakeLock' in navigator) S.wake = await navigator.wakeLock.request('screen'); } catch(e){} }
+/* Chrome stops sending GPS to a page that is off screen, so the app can't watch the route.
+   Warn the driver straight away (voice, five buzzes, a notification) and once more after 20 s. */
+const PAUSE_MSG = 'Warning. Route Guard is paused. Turn the screen back on.';
+function pausedWarning(){
+  if (!S.on || S.finished || document.visibilityState === 'visible') return;
+  buzz5('Paused: the screen is off or another app is open. Turn the screen back on.');
+  notifyAlert('The screen is off or another app is open. Open Route Guard again.', 'Route Guard: PAUSED');
+  say(PAUSE_MSG);
+}
 document.addEventListener('visibilitychange', () => {
-  if (S.on && document.visibilityState === 'visible') keepAwake();
-  if (S.on) { logEvent('screen', document.visibilityState === 'visible' ? 'App back on screen' : 'App hidden (screen off or another app)'); saveTrip(true); }
+  const visible = document.visibilityState === 'visible';
+  if (S.on) { logEvent('screen', visible ? 'App back on screen' : 'App hidden (screen off or another app)'); saveTrip(true); }
+  clearTimeout(S.pauseTimer);
+  if (!S.on || S.finished) return;
+  if (visible) {
+    keepAwake();
+    if (S.pausedSaid) { S.pausedSaid = false; say('Route Guard is running again.'); }
+  } else {
+    S.pausedSaid = true; pausedWarning();
+    S.pauseTimer = setTimeout(pausedWarning, 20000);
+  }
 });
 
 function start(bus, sim, cands, chosen){
@@ -1724,6 +1742,7 @@ function start(bus, sim, cands, chosen){
   }
 }
 function stop(){
+  clearTimeout(S.pauseTimer); S.pausedSaid = false;
   if (trip) { logEvent('stop', 'Stopped'); saveTrip(true); trip = null; }
   S.on = false;
   if (S.watch != null) navigator.geolocation.clearWatch(S.watch); S.watch = null;

@@ -171,7 +171,6 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
     <div class="row">
       <button class="btn" id="btnTestAlert">Test alert (voice + vibration)</button>
       <button class="btn" id="btnSim">Simulated drive</button>
-      <button class="btn" id="goLogs">Trip log</button>
     </div>
     <p class="hint" id="vibResult" hidden></p>
     <div class="warnbox" id="envWarn" hidden></div>
@@ -1023,7 +1022,12 @@ async function shareTrip(t){
     msg.textContent = `Saved as ${name} in Downloads.`;
   } catch (e) { msg.textContent = 'Could not share the log on this phone.'; }
 }
-$('goLogs').addEventListener('click', showLogs);
+// Hidden on purpose (a tool for finding problems, not for everyday use): tap the "Route Guard" title 5 times.
+let titleTaps = [];
+document.querySelector('#home header h1').addEventListener('click', () => {
+  const now = Date.now(); titleTaps = titleTaps.filter(t => now - t < 3000); titleTaps.push(now);
+  if (titleTaps.length >= 5) { titleTaps = []; vibrate(60); showLogs(); }
+});
 $('logsBack').addEventListener('click', () => { if (!$('logDetail').hidden) showLogs(); else show('home'); });
 $('logShare').addEventListener('click', () => openTrip && shareTrip(openTrip));
 $('logDel').addEventListener('click', () => {

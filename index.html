@@ -935,7 +935,10 @@ function guide(lat, lon, speed){
   const m = G.man[i], next = G.man[i+1], d = m.s - G.s;
   showTurn(ARROWS[m.dir] || '↑', d <= 40 ? cap(phrase(m)) : `${cap(phrase(m))} in ${fmtDist(d)}`);
   const early = Math.max(150, (speed && isFinite(speed) ? speed : 10) * 12);   // about 12 seconds ahead
-  if (!m.pre && d <= early && d > 80) { if (sayGuide(`In ${sayDist(d)}, ${phrase(m)}.`)) m.pre = true; }
+  if (!m.pre && d <= early && d > 80) {
+    const soon = next && next.s - m.s < 120 ? `, then ${phrase(next)}` : '';   // e.g. keep right, then turn left
+    if (sayGuide(`In ${sayDist(d)}, ${phrase(m)}${soon}.`)) m.pre = true;
+  }
   if (!m.fin && d <= 40) {
     const then = next && next.s - m.s < 120 ? `, then ${phrase(next)}` : (m.type === 'turn' || m.type === 'uturn' ? ' now' : '');
     if (sayGuide(cap(phrase(m)) + then + '.')) { m.fin = true; m.pre = true; if (then.startsWith(',')) { next.pre = true; next.fin = true; } }
@@ -1141,7 +1144,10 @@ async function charterReroute(lat, lon){
     logEvent('detour', `New route: ${nr.km.toFixed(1)} km, ${nr.road.man.length} turns`);
     const wait = Math.max(0, (S.holdUntil || 0) - Date.now()) + 2500;   // let the warning finish first
     S.holdUntil = Date.now() + wait + 1500; say('New route found.', wait);
-  } catch (e) { logEvent('detour', 'No new route (' + (e && e.message || 'error') + ')'); }
+  } catch (e) {
+    logEvent('detour', 'No new route (' + (e && e.message || 'error') + ')');
+    if (netError(e)) S.detourAt = Date.now() - REPLAN_MS + 3000;
+  }
   finally { S.detourBusy = false; }
 }
 $('goCharter').addEventListener('click', openCharter);
@@ -1364,6 +1370,7 @@ function decodePoly6(str){
   }
   return pts;
 }
+const netError = e => e instanceof TypeError || (e && e.name === 'AbortError');   // no answer (not "no route")
 const lowerFirst = t => t.charAt(0).toLowerCase() + t.slice(1);
 function pointAlong(r, s){
   const c = routeCum(r), P = r.pts; s = Math.max(0, Math.min(s, c[c.length-1]));
@@ -1397,7 +1404,7 @@ async function planDetour(lat, lon){
     const G = {pts: line, cum: cumDist(line), s: null, man: []};
     for (const m of leg.maneuvers) {
       if (SKIP_TYPES.has(m.type)) continue;
-      const text = (m.verbal_pre_transition_instruction || m.instruction || '').replace(/\.\s*$/, '');
+      const text = (m.instruction || m.verbal_pre_transition_instruction || '').replace(/\.\s*$/, '');
       if (!text) continue;
       G.man.push({s: G.cum[Math.min(m.begin_shape_index, G.cum.length-1)], text: lowerFirst(text),
         dir: RIGHT_TYPES.has(m.type) ? 'right' : LEFT_TYPES.has(m.type) ? 'left' : (m.type === 12 || m.type === 13) ? 'uturn' : 'straight'});
@@ -1405,7 +1412,10 @@ async function planDetour(lat, lon){
     G.total = G.cum[G.cum.length-1]; G.offCount = 0;
     S.detour = G; S.detourNew = true;
     logEvent('detour', `Way back found: ${Math.round(G.total)} m, ${G.man.length} turns`);
-  } catch (e) { logEvent('detour', 'No way back found (' + (e && e.message || 'error') + ')'); /* keep the left/right hint */ }
+  } catch (e) {
+    logEvent('detour', 'No way back found (' + (e && e.message || 'error') + ')');   // keep the left/right hint
+    if (netError(e)) S.detourAt = Date.now() - REPLAN_MS + 3000;                    // network hiccup: try again in 3 s
+  }
   finally { clearTimeout(timer); S.detourBusy = false; }
 }
 function detourInstruction(G, d){
@@ -1523,8 +1533,8 @@ function onFix(lat, lon, acc, speed, heading){
     planDetour(lat, lon);
   } else if (S.offRoute) {
     if (S.underCount >= CONFIRM_FIXES) { S.offRoute = false; S.detour = null; setView('on'); logEvent('on', 'Back on route'); backOnRouteAlert(); }
-    else if (now - S.lastAlert >= settings.rep*1000) {
-      S.lastAlert = now;
+    else if (now - S.lastAlert >= settings.rep*1000 && !(S.detour && S.detour.s != null && S.detour.offCount === 0)) {
+      S.lastAlert = now;     // (no repeat while the driver is following the directions back)
       offRouteAlert(nb.d, sideOf(lat, lon, nb), S.detour ? detourInstruction(S.detour) : null);
     }
   }

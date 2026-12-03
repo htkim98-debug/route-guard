@@ -616,49 +616,61 @@ function backOnRouteAlert(){ vibrate([200,150,200]); say('Back on route.'); }
 $('btnTestAlert').addEventListener('click', () => { unlockAudio(); offRouteAlert(35, 'on your left'); });
 
 /* ---------- Turn-by-turn guidance, worked out from the route shape ---------- */
-const TURN_STEP = 5, TURN_WIN = 8;   // resample every 5 m; look for heading change within 40 m
 function cumDist(pts){ const c = [0]; for (let i=1;i<pts.length;i++) c.push(c[i-1] + dist(pts[i-1][0],pts[i-1][1],pts[i][0],pts[i][1])); return c; }
+/* Find real turns: smooth away small wobbles (bus-stop bays, jagged points), then keep only
+   direction changes of 55° or more that happen within 35 m. Gradual curves are not announced. */
+const TURN_TOL = 5, TURN_SPAN = 35, TURN_MIN = 55;
+function simplifyIdx(pts){
+  const P = proj(pts[0][0]), xy = pts.map(p => P(p[0], p[1])), n = pts.length;
+  const keep = new Uint8Array(n); keep[0] = keep[n-1] = 1; const stack = [[0, n-1]];
+  while (stack.length) {
+    const [a, b] = stack.pop(); let md = 0, mi = -1;
+    const [ax, ay] = xy[a], [bx, by] = xy[b], dx = bx-ax, dy = by-ay, L2 = dx*dx + dy*dy;
+    for (let i = a+1; i < b; i++) {
+      let t = L2 ? ((xy[i][0]-ax)*dx + (xy[i][1]-ay)*dy) / L2 : 0; t = Math.max(0, Math.min(1, t));
+      const d = Math.hypot(xy[i][0]-(ax+t*dx), xy[i][1]-(ay+t*dy));
+      if (d > md) { md = d; mi = i; }
+    }
+    if (md > TURN_TOL) { keep[mi] = 1; stack.push([a, mi], [mi, b]); }
+  }
+  const out = []; keep.forEach((k, i) => { if (k) out.push(i); }); return out;
+}
 function findManeuvers(pts){
-  const cum = cumDist(pts), total = cum[cum.length-1], rs = [];
-  for (let s = 0, j = 0; s <= total; s += TURN_STEP) {
-    while (j < pts.length-2 && cum[j+1] < s) j++;
-    const t = (s - cum[j]) / ((cum[j+1] - cum[j]) || 1);
-    rs.push([pts[j][0] + t*(pts[j+1][0]-pts[j][0]), pts[j][1] + t*(pts[j+1][1]-pts[j][1])]);
+  if (pts.length < 3) return [];
+  const cum = cumDist(pts), total = cum[cum.length-1], idx = simplifyIdx(pts);
+  const v = [];                                   // turn angle at each kept vertex (+ right, - left)
+  for (let k = 1; k < idx.length-1; k++) {
+    const a = pts[idx[k-1]], b = pts[idx[k]], c = pts[idx[k+1]];
+    const ang = ((bearing(b[0],b[1],c[0],c[1]) - bearing(a[0],a[1],b[0],b[1]) + 540) % 360) - 180;
+    if (Math.abs(ang) >= 8) v.push({s: cum[idx[k]], ang, k});
   }
-  if (rs.length < 4*TURN_WIN) return [];
-  const h = []; let prev = null;                         // unwrapped heading of each 5 m step
-  for (let k = 0; k < rs.length-1; k++) {
-    let b = dist(rs[k][0],rs[k][1],rs[k+1][0],rs[k+1][1]) < 0.5 && prev != null ? prev : bearing(rs[k][0],rs[k][1],rs[k+1][0],rs[k+1][1]);
-    if (prev != null) b = prev + ((((b - prev) % 360) + 540) % 360 - 180);
-    h.push(b); prev = b;
-  }
-  const flag = h.map((_, k) => k + TURN_WIN < h.length && Math.abs(h[k+TURN_WIN] - h[k]) > 25);
-  const avg = (a, b) => { a = Math.max(0, a); b = Math.min(h.length, b); let x = 0; for (let k=a;k<b;k++) x += h[k]; return b > a ? x/(b-a) : h[Math.min(a, h.length-1)]; };
   const out = [];
-  for (let k = 0; k < flag.length; k++) {
-    if (!flag[k]) continue;
-    let a = k, b = k, gap = 0;
-    while (b + 1 < flag.length && gap < 6) { b++; if (flag[b]) gap = 0; else gap++; }
-    b -= gap; k = b + gap;
-    const e = Math.min(b + TURN_WIN, h.length-1);
-    const net = avg(e+1, e+7) - avg(a-6, a);
-    let rot = 0; for (let q = a; q < e; q++) rot += Math.abs(h[q+1] - h[q]);
-    const sTurn = ((a + b + TURN_WIN) / 2) * TURN_STEP;
-    if (sTurn < 15 || sTurn > total - 15) continue;
-    const dir = Math.abs(net) < 30 ? 'straight' : (net < 0 ? 'left' : 'right');
-    if (rot > Math.abs(net) + 150 && (e - a) * TURN_STEP < 160) {
-      out.push({s: a*TURN_STEP + TURN_WIN*TURN_STEP/2, type:'roundabout', dir: Math.abs(net) > 150 ? 'uturn' : dir});
-    } else if (Math.abs(net) >= 150) out.push({s: sTurn, type:'uturn', dir:'uturn'});
-    else if (Math.abs(net) >= 60) out.push({s: sTurn, type:'turn', dir});
-    else if (Math.abs(net) >= 40) out.push({s: sTurn, type:'bear', dir});
+  for (let i = 0; i < v.length; ) {
+    // group vertices that are close together
+    let j = i; while (j + 1 < v.length && v[j+1].s - v[j].s <= TURN_SPAN) j++;
+    // strongest same-direction change inside any 35 m stretch of the group
+    let best = null;
+    for (let a = i; a <= j; a++) {
+      let sum = 0, w = 0, ws = 0;
+      for (let b = a; b <= j && v[b].s - v[a].s <= TURN_SPAN; b++) {
+        sum += v[b].ang; w += Math.abs(v[b].ang); ws += Math.abs(v[b].ang) * v[b].s;
+        if (!best || Math.abs(sum) > Math.abs(best.sum)) best = {sum, s: ws / w};
+      }
+    }
+    // direction = heading leaving the group compared with heading entering it
+    const p0 = pts[idx[v[i].k-1]], p1 = pts[idx[v[i].k]], q0 = pts[idx[v[j].k]], q1 = pts[idx[v[j].k+1]];
+    const net = ((bearing(q0[0],q0[1],q1[0],q1[1]) - bearing(p0[0],p0[1],p1[0],p1[1]) + 540) % 360) - 180;
+    if (best && Math.abs(best.sum) >= TURN_MIN && Math.abs(net) >= TURN_MIN && best.s > 15 && best.s < total - 15) {
+      out.push(Math.abs(net) >= 150 ? {s: best.s, type:'uturn', dir:'uturn'}
+        : {s: best.s, type:'turn', dir: net > 0 ? 'right' : 'left'});
+    }
+    i = j + 1;
   }
   return out;
 }
 function phrase(m){
-  if (m.type === 'roundabout') return m.dir === 'straight' ? 'at the roundabout, go straight ahead'
-    : m.dir === 'uturn' ? 'at the roundabout, go all the way around' : `at the roundabout, turn ${m.dir}`;
   if (m.type === 'uturn') return 'make a U-turn';
-  return m.type === 'bear' ? `keep ${m.dir}` : `turn ${m.dir}`;
+  return `turn ${m.dir}`;
 }
 const ARROWS = {left:'↰', right:'↱', straight:'↑', uturn:'↶'};
 const cap = t => t.charAt(0).toUpperCase() + t.slice(1);

@@ -296,17 +296,28 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
                "minutes": round((time.time() - t0) / 60, 1)}
     with open(os.path.join(report_dir, "guide-report.json"), "w") as f:
         json.dump({"summary": summary, "problems": rows}, f, indent=0)
+    # one row per place, with every route that has the problem there
+    places = {}
+    for r in rows:
+        k = (r["kind"], round(r["lat"], 3), round(r["lon"], 3))
+        g = places.setdefault(k, {"r": r, "routes": []})
+        name = f"{r['bus']} to {r['to']}"
+        if name not in g["routes"]: g["routes"].append(name)
+    order = sorted(places.values(), key=lambda g: (-len(g["routes"]), g["r"]["city"]))
     lines = ["## Turn guidance check", "",
              f"- Route shapes: **{summary['shapes']}** — road map for the whole route: **{n_ok}**, "
              f"for part of it: **{n_part}**, not at all: **{n_none}**",
-             f"- Stretches the road map can't follow: **{summary['no_match']}**",
-             f"- Places where the road map is far from the route line: **{summary['differs']}**", "",
-             "| City | Bus | Towards | km | Problem | Map |", "|---|---|---|---|---|---|"]
-    for r in rows[:300]:
-        what = ("Can't follow the road map (km %s–%s): %s" % (r["km"], r["to_km"], r["detail"])) if r["kind"] == "no_match" else r["detail"]
-        lines.append(f"| {r['city']} | {r['bus']} | {r['to']} | {r['km']} | {what} | "
+             f"- Places where the road map can't follow a route: **{sum(k[0] == 'no_match' for k in places)}**",
+             f"- Places where the road map is far from the route line: **{sum(k[0] == 'differs' for k in places)}**", "",
+             "Most routes affected first.", "",
+             "| City | Problem | Routes | Map |", "|---|---|---|---|"]
+    for g in order[:300]:
+        r = g["r"]
+        what = ("Road map can't follow the route from here (%s)" % r["detail"]) if r["kind"] == "no_match" else r["detail"]
+        names = ", ".join(g["routes"][:6]) + (f" (+{len(g['routes']) - 6} more)" if len(g["routes"]) > 6 else "")
+        lines.append(f"| {r['city']} | {what} | {len(g['routes'])}: {names} | "
                      f"[map](https://www.openstreetmap.org/?mlat={r['lat']}&mlon={r['lon']}#map=18/{r['lat']}/{r['lon']}) |")
-    if len(rows) > 300: lines.append(f"\n…and {len(rows) - 300} more in guide-report.json")
+    if len(order) > 300: lines.append(f"\n…and {len(order) - 300} more places in guide-report.json")
     with open(os.path.join(report_dir, "guide-report.md"), "w") as f: f.write("\n".join(lines) + "\n")
     print(json.dumps(summary))
 

@@ -802,6 +802,18 @@ const ARROWS = {left:'↰', right:'↱', straight:'↑', uturn:'↶'};
 const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
 const fmtDist = d => d < 100 ? `${Math.max(10, Math.round(d/10)*10)} m` : `${Math.round(d/50)*50} m`;
 const sayDist = d => d < 100 ? `${Math.max(10, Math.round(d/10)*10)} metres` : `${Math.round(d/50)*50} metres`;
+/* Road-map turns, tidied for speech:
+   - "A28/Pennant Hills Road" -> "Pennant Hills Road" (road numbers are hard to follow by ear)
+   - a bare "bear left" just before another turn the same way is dropped
+     ("bear left, then bear left onto Crane Road" -> "bear left onto Crane Road") */
+const BARE_TURN = /^(bear|turn|keep|make a sharp) (left|right)$/;
+function tidyMan(man){
+  man = man.map(m => m.text ? Object.assign({}, m, {text: m.text.replace(/\b[AMB]\d{1,3}\/(?=[A-Z])/g, '')}) : Object.assign({}, m));
+  return man.filter((m, i) => {
+    const n = man[i+1];
+    return !(m.text && BARE_TURN.test(m.text) && n && n.s - m.s < 150 && n.dir === m.dir);
+  });
+}
 function makeGuide(route){
   if (!route) return null;
   if (route.road) {                                   // charter: turns already come from the road map
@@ -816,7 +828,7 @@ function makeGuide(route){
       findManeuvers(route.pts).forEach(m => { if (miss.some(([a, b]) => m.s >= a && m.s <= b)) man.push(m); });
       man.sort((a, b) => a.s - b.s);
     }
-    const R = {route, src: miss.length ? 'mixed' : 'road', pts: route.pts, cum: routeCum(route), man, s: null, endSaid: false};
+    const R = {route, src: miss.length ? 'mixed' : 'road', pts: route.pts, cum: routeCum(route), man: tidyMan(man), s: null, endSaid: false};
     showGuideSrc(R); logEvent('guide', 'Turns prepared in advance (no map server needed)'); return R;
   }
   const G = {route, src: 'shape', pts: route.pts, cum: cumDist(route.pts), man: findManeuvers(route.pts), s: null, endSaid: false};
@@ -931,7 +943,7 @@ async function matchPiece(pts){
 async function roadGuide(route){
   const key = 'rg.road.' + route.id + '.' + route.pts.length;
   const cached = store.get(key, null);
-  if (cached && cached.v === 1) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: cached.man, s: null, endSaid: false};
+  if (cached && cached.v === 1) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
   const cum = routeCum(route), cuts = splitRoute(route.pts, cum);
   const pts = [], man = []; let ok = 0, failed = 0, netFail = false;
   for (let c = 0; c < cuts.length - 1; c++) {
@@ -968,7 +980,7 @@ async function roadGuide(route){
       try { Object.keys(localStorage).filter(k => k.startsWith('rg.road.')).forEach(k => localStorage.removeItem(k)); localStorage.setItem(key, val); } catch (e2) {}
     }
   }
-  return {route, src: failed ? 'mixed' : 'road', pts: pts6, cum: cumDist(pts6), man, s: null, endSaid: false};
+  return {route, src: failed ? 'mixed' : 'road', pts: pts6, cum: cumDist(pts6), man: tidyMan(man), s: null, endSaid: false};
 }
 function progressOn(G, lat, lon, windowed){
   const P = proj(lat), [px,py] = P(lat,lon); let best = {d: Infinity, s: 0};

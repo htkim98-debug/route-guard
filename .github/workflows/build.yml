@@ -82,12 +82,12 @@ jobs:
           rm -f australia.osm.pbf nsw.osm.pbf
           du -sh valhalla 2>/dev/null || true
 
-      - name: Restore turn guidance worked out before
+      - name: Restore turn guidance worked out this week (redone in full with each new road map)
         uses: actions/cache@v4
         with:
           path: guide-cache.json
-          key: guide-v1-${{ steps.when.outputs.month }}-${{ github.run_id }}
-          restore-keys: guide-v1-${{ steps.when.outputs.month }}-
+          key: guide-v1-${{ steps.when.outputs.week }}-${{ github.run_id }}
+          restore-keys: guide-v1-${{ steps.when.outputs.week }}-
 
       - name: Turn guidance for every route, and check every route
         if: steps.engine.outcome == 'success'

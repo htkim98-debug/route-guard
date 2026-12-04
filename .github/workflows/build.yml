@@ -74,7 +74,7 @@ jobs:
         run: |
           set +e
           sudo apt-get install -y -qq osmium-tool > /dev/null
-          curl -fsSL --retry 3 -o australia.osm.pbf https://download.geofabrik.de/australia-oceania/australia-latest.osm.pbf \
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 30 -o australia.osm.pbf https://download.geofabrik.de/australia-oceania/australia-latest.osm.pbf \
             && osmium extract -b 150.1,-35.1,152.5,-32.2 -s smart -o nsw.osm.pbf australia.osm.pbf \
             && rm australia.osm.pbf \
             && python3 scripts/build_guide.py tiles nsw.osm.pbf valhalla

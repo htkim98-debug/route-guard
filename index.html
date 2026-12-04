@@ -524,7 +524,7 @@ async function findRoute(mode){
   const official = OFFICIAL[city.id];
   const key = `rg.${official ? 'off' : 'osm'}.${city.id}.${bus}`, cached = store.get(key, null);
   let osm = [], note = '';
-  if (cached && Date.now() - cached.t < CACHE_FRESH_MS) osm = cached.routes;
+  if (cached && !official && Date.now() - cached.t < CACHE_FRESH_MS) osm = cached.routes;   // timetable routes: always fetch the latest (small file)
   else {
     setMsg(`Loading route ${bus} for ${city.name}…`, true); $('btnStart').disabled = true; $('btnSim').disabled = true;
     try {
@@ -1552,6 +1552,7 @@ function detourGuide(lat, lon, speed){
    The route line stops at the last stop. Once the bus has been on the last part of the route,
    leaving the line (e.g. driving past the final stop to the layover) ends the trip instead of
    sounding off-route alarms. */
+const START_GO = 150, START_FREE = 1500;   // metres: forward progress / any driving that starts the alarms
 const PARALLEL_MAX = 50;  // metres: still "on route" when moving alongside it (wide roads)
 const END_ZONE = 250;     // metres before the end of the route
 const MIN_TRAVEL = 300;   // must have driven this far along the route first (loop routes start where they end)
@@ -1613,7 +1614,11 @@ function onFix(lat, lon, acc, speed, heading){
     over = false;
     if (!S.parallelSaid) { S.parallelSaid = true; logEvent('gps', `Moving along the route ${Math.round(nb.d)} m from its line (wide road): no alarm`); }
   } else if (nb.d <= thr) S.parallelSaid = false;
-  if (over) { S.overCount++; S.underCount = 0; }
+  // Standing still (bus stop, lights, layover): GPS drift can show 20-30 m off. A bus can't leave the route
+  // without moving, so a new alarm needs movement; an alarm already on stays on.
+  const still = speed != null && isFinite(speed) && speed < 1.5;
+  if (over && still && !S.offRoute && S.joined) { /* hold: neither off nor on */ }
+  else if (over) { S.overCount++; S.underCount = 0; }
   else if (nb.d < thr * 0.75) { S.underCount++; S.overCount = 0; }
 
   // Not yet on the route (e.g. still at the depot): show distance, no alarm.
@@ -1628,6 +1633,28 @@ function onFix(lat, lon, acc, speed, heading){
     }
   }
   chooseDirection(lat, lon);
+
+  /* Start of the trip: before departing, buses often drive around an interchange or come along the route
+     the wrong way to reach the first stand. Alarms start once the bus has moved forward along the route
+     (150 m beyond the furthest-back point seen), or after 1.5 km of driving whatever happens. */
+  if (!S.armed) {
+    if (S.prevFix) S.moved += dist(S.prevFix[0], S.prevFix[1], lat, lon);
+    S.prevFix = [lat, lon];
+    const r = S.route || nb.r;
+    if (nb.d <= thr) {
+      const c = routeCum(r), along = c[nb.i] + nb.t * (c[nb.i+1] - c[nb.i]);
+      if (S.armRoute !== r) { S.armRoute = r; S.minAlong = along; }
+      S.minAlong = Math.min(S.minAlong, along);
+      if (along - S.minAlong >= START_GO) S.armed = true;
+    }
+    if (S.moved >= START_FREE) S.armed = true;
+    if (S.armed) logEvent('gps', 'Bus on its way: off-route alarms on');
+    else if (over) {
+      if (!S.startSaid) { S.startSaid = true; logEvent('gps', `${Math.round(nb.d)} m from the route before departure: no alarm yet`); }
+      S.overCount = 0; $('detail').textContent = 'Not on its way yet. Alerts start once the bus moves along the route.';
+      return;
+    }
+  }
 
   if (nb.d <= thr) {
     const rr = S.route || (S.cands.length === 1 ? S.cands[0] : null);
@@ -1676,6 +1703,7 @@ function start(bus, sim, cands, chosen){
   say(chosen && chosen.charter ? `Charter to ${chosen.dest}.` : sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
   Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
     finished:false, nearEnd:false, travelled:0, lastOn:null, lastOnRoute:null, detour:null, detourAt:0, detourBusy:false, joined:false, offRoute:false,
+    armed:false, armRoute:null, minAlong:0, moved:0, prevFix:null, startSaid:false,
     overCount:0, underCount:0, lastAlert:0, prev:null, heading:null});
   $('busTag').textContent = bus; $('sim-tag').hidden = !sim;
   $('dirTag').textContent = S.route ? (S.route.dest ? `Towards ${S.route.dest}` : '') : `Direction: detecting (${cands.length} directions saved)`;

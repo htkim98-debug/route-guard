@@ -262,6 +262,22 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
                 if c["miss"]: v["guide"]["miss"] = c["miss"]
         with open(fn, "w") as f: json.dump(d, f, separators=(",", ":"))
 
+    # SHOW_BUS="642X,600": print those buses' turns in the build log (to check a route without driving it)
+    show = {b.strip().upper() for b in os.environ.get("SHOW_BUS", "").split(",") if b.strip()}
+    for fn in files:
+        with open(fn) as f: d = json.load(f)
+        if d["bus"].upper() not in show: continue
+        for v in d["directions"]:
+            pts = decode(v["poly"]); cum = cum_dist(pts)
+            at = lambda s: pts[min(range(len(cum)), key=lambda i: abs(cum[i] - s))]
+            print(f"\n== {d['city']} {d['bus']} towards {v['headsign']} ({v.get('desc', '')}, {v.get('km', '?')} km, {v['id']})")
+            g = v.get("guide") or {}
+            for s, dr, text in g.get("man", []):
+                p = at(s); print(f"  {s/1000:6.2f} km  {dr}  {text}   ({p[0]:.5f},{p[1]:.5f})")
+            for a, b in g.get("miss", []): print(f"  km {a/1000:.1f}-{b/1000:.1f}: no road map (route shape guidance)")
+            key = v["id"] + "|" + hashlib.sha1(v["poly"].encode()).hexdigest()[:12]
+            for i in (keep.get(key) or {}).get("issues", []): print(f"  ! {i['kind']} km {i['km']}: {i['detail']} ({i['lat']},{i['lon']})")
+
     # report
     os.makedirs(report_dir, exist_ok=True)
     rows, n_ok, n_part, n_none = [], 0, 0, 0

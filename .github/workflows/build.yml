@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "37 17 * * *"   # daily, about 4:37 am Sydney time
   workflow_dispatch:
+    inputs:
+      show_bus:
+        description: "Print the turn guidance of these buses in the log (e.g. 642X,600)"
+        required: false
+        default: ""
   push:
     branches: [main]
 
@@ -90,8 +95,9 @@ jobs:
         timeout-minutes: 200
         run: |
           if [ ! -f valhalla/valhalla.json ]; then echo "::warning::No road map; skipping"; exit 0; fi
-          python3 scripts/build_guide.py guide site/data valhalla guide-cache.json guide-report
+          SHOW_BUS="${{ github.event.inputs.show_bus }}" python3 scripts/build_guide.py guide site/data valhalla guide-cache.json guide-report
           cat guide-report/guide-report.md >> "$GITHUB_STEP_SUMMARY"
+          head -60 guide-report/guide-report.md
 
       - name: Save the route check report
         if: always()

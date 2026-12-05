@@ -1,0 +1,9 @@
+{
+  "appId": "io.github.htkim98debug.routeguard",
+  "appName": "Route Guard",
+  "webDir": "www",
+  "server": {
+    "url": "https://htkim98-debug.github.io/route-guard/",
+    "androidScheme": "https"
+  }
+}

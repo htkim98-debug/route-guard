@@ -138,6 +138,9 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
 .ev .k{font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:var(--accent)}
 .ev.off .k{color:var(--bad)}
 .ev.on .k{color:var(--ok)}
+.app-only{display:none}
+.native-app .app-only{display:block}
+.native-app .web-only{display:none}
 </style>
 </head>
 <body>
@@ -189,7 +192,9 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
     </div>
     <p class="hint" id="vibResult" hidden></p>
     <div class="warnbox" id="envWarn" hidden></div>
-    <p class="hint">Before driving: media volume to maximum, screen on, this page left open. Use Chrome.</p>
+    <p class="hint web-only">Before driving: media volume to maximum, screen on, this page left open. Use Chrome.</p>
+    <p class="hint web-only" id="apkHint" hidden>Android phone? <a href="route-guard.apk">Download the Route Guard app</a>. It keeps working with the screen off.</p>
+    <p class="hint app-only">Before driving: media volume to maximum. The app keeps working with the screen off or in your pocket.</p>
   </div>
 </section>
 
@@ -652,6 +657,62 @@ $('fileIn').addEventListener('change', async e => {
   } catch (err) { $('editHint').textContent = 'Could not read file: ' + err.message; }
 });
 
+/* ---------- Android app ----------
+   Inside the Route Guard Android app (a Capacitor shell that loads this page), GPS, voice, vibration
+   and alert notifications go through the app's own plugins: they keep working with the screen off
+   because the app runs a location service with a "Route Guard is running" notification. */
+const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+const NP = NATIVE ? (window.Capacitor.Plugins || {}) : {};
+let nativeSpeaking = 0, nativeNotifyReady = false;
+function nativeSay(text){
+  const T = NP.TextToSpeech; if (!T) return;
+  const id = ++nativeSpeaking;
+  T.speak({text, lang: 'en-AU', rate: 0.95, pitch: 1, volume: 1, queueStrategy: 0})
+    .catch(() => {}).finally(() => { if (nativeSpeaking === id) nativeSpeaking = 0; });
+}
+function nativeVibrate(p){
+  const H = NP.Haptics; if (!H) return false;
+  clearTimeout(nativeVibrate.t); nativeVibrate.t = null;
+  const seq = Array.isArray(p) ? p.slice() : [p];
+  const step = () => {
+    const on = seq.shift(), off = seq.shift() || 0;
+    if (on > 0) H.vibrate({duration: on}).catch(() => {});
+    if (seq.length) nativeVibrate.t = setTimeout(step, on + off);
+  };
+  step(); return true;
+}
+async function nativeSetup(){
+  try {
+    const L = NP.LocalNotifications; if (!L) return;
+    const r = await L.requestPermissions();
+    if (r && r.display === 'granted') {
+      await L.createChannel({id: 'rg-alert', name: 'Off-route alerts', importance: 5, visibility: 1, vibration: true});
+      nativeNotifyReady = true;
+    }
+  } catch(e){}
+}
+function nativeNotify(body, title){
+  if (!nativeNotifyReady) return false;
+  NP.LocalNotifications.schedule({notifications: [{id: 1 + (Date.now() % 100000), title: title || 'Route Guard: OFF ROUTE', body, channelId: 'rg-alert'}]}).catch(() => {});
+  return true;
+}
+function nativeWatch(onPos, onErr){
+  const B = NP.BackgroundGeolocation; if (!B) return null;
+  const w = {id: null, stopped: false};
+  B.addWatcher({backgroundTitle: 'Route Guard is running', backgroundMessage: 'Watching your route. Tap to open.',
+                requestPermissions: true, stale: false, distanceFilter: 0}, (loc, err) => {
+    if (w.stopped) return;
+    if (err) onErr(err); else if (loc) onPos(loc);
+  }).then(id => { w.id = id; if (w.stopped) B.removeWatcher({id}).catch(() => {}); }).catch(onErr);
+  return w;
+}
+function nativeUnwatch(w){
+  if (!w) return; w.stopped = true;
+  if (w.id != null) NP.BackgroundGeolocation.removeWatcher({id: w.id}).catch(() => {});
+}
+if (NATIVE) document.documentElement.classList.add('native-app');
+else if (/Android/i.test(navigator.userAgent)) document.getElementById('apkHint').hidden = false;
+
 /* ---------- Alerts ---------- */
 let audioCtx = null, voice = null;
 function pickVoice(){
@@ -674,6 +735,7 @@ function beep(times = 3){
 }
 function say(text, delay = 0){
   logEvent('voice', text);
+  if (NATIVE && NP.TextToSpeech) { setTimeout(() => nativeSay(text), delay); return; }
   if (!('speechSynthesis' in window)) return;
   setTimeout(() => {
     try {
@@ -686,20 +748,22 @@ function say(text, delay = 0){
   }, delay);
 }
 const BUZZ5 = [700,300,700,300,700,300,700,300,700];
-function vibrate(p){ try { return navigator.vibrate ? navigator.vibrate(p) : false; } catch(e){ return false; } }
+function vibrate(p){ if (NATIVE && NP.Haptics) return nativeVibrate(p); try { return navigator.vibrate ? navigator.vibrate(p) : false; } catch(e){ return false; } }
 /* Five strong buzzes. Chrome drops navigator.vibrate when the screen is off or the page is hidden,
    and some phones cut a long pattern short when speech starts, so:
    - each buzz is sent on its own (a cut-short buzz doesn't stop the rest);
    - when the page is hidden, an alert notification is shown as well: Android vibrates for it even
      with the screen off. */
 let swReg = null;
-if ('serviceWorker' in navigator && window.isSecureContext) {
+if (!NATIVE && 'serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('sw.js').then(r => { swReg = r; }).catch(() => {});
 }
 function askNotify(){
+  if (NATIVE) { if (!nativeNotifyReady) nativeSetup(); return; }
   try { if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission(); } catch(e){}
 }
 function notifyAlert(body, title){
+  if (NATIVE) return nativeNotify(body, title);
   try {
     if (!swReg || !('Notification' in window) || Notification.permission !== 'granted') return false;
     swReg.showNotification(title || 'Route Guard: OFF ROUTE', {body, tag: 'rg-alert', renotify: true, silent: false,
@@ -724,6 +788,7 @@ function offRouteAlert(d, side, instruction){
 function backOnRouteAlert(){ vibrate([200,150,200]); say('Back on route.'); }
 (function envCheck(){
   const msgs = [];
+  if (NATIVE) return;
   if (!('vibrate' in navigator)) msgs.push('This browser cannot vibrate (iPhones block it). Voice alerts still work.');
   if (!('geolocation' in navigator)) msgs.push('This browser has no GPS access.');
   if (!window.isSecureContext) msgs.push('GPS needs a secure (https) address. Open this app from its https link.');
@@ -996,7 +1061,8 @@ function progressOn(G, lat, lon, windowed){
 }
 function sayGuide(text){
   if (Date.now() < (S.holdUntil || 0)) return false;
-  try { if (window.speechSynthesis && speechSynthesis.speaking) return false; } catch(e){}
+  if (NATIVE && nativeSpeaking) return false;
+  try { if (!NATIVE && window.speechSynthesis && speechSynthesis.speaking) return false; } catch(e){}
   say(text); return true;
 }
 function showTurn(arrow, text){ $('turn').hidden = false; $('turnArrow').textContent = arrow; $('turnText').textContent = text; }
@@ -1694,7 +1760,7 @@ function setView(v){
   else if (v === 'on') { $('status').textContent = 'ON ROUTE'; $('detail').textContent = 'You are on the route.'; }
   else { d.classList.add('wait'); $('status').textContent = 'FINDING ROUTE'; }
 }
-async function keepAwake(){ try { if ('wakeLock' in navigator) S.wake = await navigator.wakeLock.request('screen'); } catch(e){} }
+async function keepAwake(){ if (NATIVE && NP.KeepAwake) { NP.KeepAwake.keepAwake().catch(() => {}); return; } try { if ('wakeLock' in navigator) S.wake = await navigator.wakeLock.request('screen'); } catch(e){} }
 /* Chrome stops sending GPS to a page that is off screen, so the app can't watch the route.
    Warn the driver straight away (voice, five buzzes, a notification) and once more after 20 s. */
 const PAUSE_MSG = 'Warning. Route Guard is paused. Turn the screen back on.';
@@ -1709,6 +1775,7 @@ document.addEventListener('visibilitychange', () => {
   if (S.on) { logEvent('screen', visible ? 'App back on screen' : 'App hidden (screen off or another app)'); saveTrip(true); }
   clearTimeout(S.pauseTimer);
   if (!S.on || S.finished) return;
+  if (NATIVE) { if (visible) keepAwake(); return; }   // the app keeps running with the screen off
   if (visible) {
     keepAwake();
     if (S.pausedSaid) { S.pausedSaid = false; say('Route Guard is running again.'); }
@@ -1734,6 +1801,13 @@ function start(bus, sim, cands, chosen){
   $('drive').classList.remove('end');
   show('drive'); setView('wait'); keepAwake();
   if (sim) runSim(chosen || cands[0]);
+  else if (NATIVE && NP.BackgroundGeolocation) {
+    S.nwatch = nativeWatch(
+      l => onFix(l.latitude, l.longitude, l.accuracy, l.speed, l.bearing),
+      err => { const m = (err && err.message) || String(err); logEvent('gps', 'GPS error: ' + m);
+               $('detail').textContent = /denied|NOT_AUTHORIZED|permission/i.test(m + (err && err.code))
+                 ? 'Location permission denied. Allow location for Route Guard in the phone settings.' : 'GPS error: ' + m; });
+  }
   else if ('geolocation' in navigator) {
     S.watch = navigator.geolocation.watchPosition(
       p => onFix(p.coords.latitude, p.coords.longitude, p.coords.accuracy, p.coords.speed, p.coords.heading),
@@ -1746,9 +1820,12 @@ function stop(){
   if (trip) { logEvent('stop', 'Stopped'); saveTrip(true); trip = null; }
   S.on = false;
   if (S.watch != null) navigator.geolocation.clearWatch(S.watch); S.watch = null;
+  nativeUnwatch(S.nwatch); S.nwatch = null;
   clearInterval(S.simTimer); S.simTimer = null;
   try { S.wake && S.wake.release(); } catch(e){} S.wake = null;
-  try { speechSynthesis.cancel(); } catch(e){} vibrate(0);
+  if (NATIVE) { try { NP.KeepAwake && NP.KeepAwake.allowSleep().catch(() => {}); NP.TextToSpeech && NP.TextToSpeech.stop().catch(() => {}); } catch(e){} }
+  else try { speechSynthesis.cancel(); } catch(e){}
+  vibrate(0);
   $('lock').hidden = true; resetHome(); show('home');
 }
 $('btnStart').addEventListener('click', () => findRoute('drive'));

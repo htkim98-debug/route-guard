@@ -1016,7 +1016,11 @@ function guide(lat, lon, speed){
   if (i < 0) { showTurn('↑', 'Follow the route'); return; }
   const m = G.man[i], next = G.man[i+1], d = m.s - G.s;
   showTurn(ARROWS[m.dir] || '↑', d <= 40 ? cap(phrase(m)) : `${cap(phrase(m))} in ${fmtDist(d)}`);
-  const early = Math.max(150, (speed && isFinite(speed) ? speed : 10) * 12);   // about 12 seconds ahead
+  /* How early to announce: about 150 m on local streets; 250 m or more on big roads (40 km/h or faster
+     in the last few seconds), so there is time to change lanes before a turn off a main road. */
+  const v = speed && isFinite(speed) ? speed : 0;
+  G.vmax = Math.max(v, (G.vmax || 0) * 0.97);
+  const early = G.vmax >= 11 ? Math.max(250, G.vmax * 16) : Math.max(150, (v || 10) * 12);
   if (!m.pre && d <= early && d > 80) {
     const soon = next && next.s - m.s < 120 ? `, then ${phrase(next)}` : '';   // e.g. keep right, then turn left
     if (sayGuide(`In ${sayDist(d)}, ${phrase(m)}${soon}.`)) m.pre = true;

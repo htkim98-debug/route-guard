@@ -668,7 +668,8 @@ function nativeSay(text){
   const T = NP.TextToSpeech; if (!T) return;
   const id = ++nativeSpeaking;
   T.speak({text, lang: 'en-AU', rate: 0.95, pitch: 1, volume: 1, queueStrategy: 0})
-    .catch(() => {}).finally(() => { if (nativeSpeaking === id) nativeSpeaking = 0; });
+    .catch(e => { if (!nativeSay.failed) { nativeSay.failed = true; logEvent('voice', 'Voice failed: ' + ((e && e.message) || e)); } })
+    .finally(() => { if (nativeSpeaking === id) nativeSpeaking = 0; });
 }
 function nativeVibrate(p){
   const H = NP.Haptics; if (!H) return false;
@@ -699,11 +700,13 @@ function nativeNotify(body, title){
 function nativeWatch(onPos, onErr){
   const B = NP.BackgroundGeolocation; if (!B) return null;
   const w = {id: null, stopped: false};
-  B.addWatcher({backgroundTitle: 'Route Guard is running', backgroundMessage: 'Watching your route. Tap to open.',
+  // addWatcher hands back its id straight away (a plain value, not a promise).
+  const r = B.addWatcher({backgroundTitle: 'Route Guard is running', backgroundMessage: 'Watching your route. Tap to open.',
                 requestPermissions: true, stale: false, distanceFilter: 0}, (loc, err) => {
     if (w.stopped) return;
     if (err) onErr(err); else if (loc) onPos(loc);
-  }).then(id => { w.id = id; logEvent('gps', 'Android app: background GPS on (works with the screen off)'); if (w.stopped) B.removeWatcher({id}).catch(() => {}); }).catch(onErr);
+  });
+  Promise.resolve(r).then(id => { w.id = id; logEvent('gps', 'Android app: background GPS on (works with the screen off)'); if (w.stopped) B.removeWatcher({id}).catch(() => {}); }).catch(onErr);
   return w;
 }
 function nativeUnwatch(w){

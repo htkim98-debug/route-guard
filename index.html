@@ -665,13 +665,21 @@ const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && windo
 const NP = NATIVE ? (window.Capacitor.Plugins || {}) : {};
 let nativeSpeaking = 0, nativeNotifyReady = false;
 function nativeSay(text){
-  const T = NP.TextToSpeech; if (!T) return;
+  const R = NP.RouteGuard, T = NP.TextToSpeech;
+  if (!(R && R.speak) && !T) return;
   const id = ++nativeSpeaking;
-  T.speak({text, lang: 'en-AU', rate: 0.95, pitch: 1, volume: 1, queueStrategy: 0})
+  // The app's own voice (navigation guidance, plays with the phone locked); older installs: the plugin.
+  (R && R.speak ? R.speak({text}) : T.speak({text, lang: 'en-AU', rate: 0.95, pitch: 1, volume: 1, queueStrategy: 0}))
     .catch(e => { if (!nativeSay.failed) { nativeSay.failed = true; logEvent('voice', 'Voice failed: ' + ((e && e.message) || e)); } })
     .finally(() => { if (nativeSpeaking === id) nativeSpeaking = 0; });
 }
 function nativeVibrate(p){
+  const R = NP.RouteGuard;
+  if (R && R.vibrate) {      // one alarm vibration pattern: Android lets it through with the screen off
+    const pat = Array.isArray(p) ? p : [p || 0];
+    R.vibrate({pattern: pat}).catch(e => logEvent('app', 'Vibration failed: ' + ((e && e.message) || e)));
+    return true;
+  }
   const H = NP.Haptics; if (!H) return false;
   clearTimeout(nativeVibrate.t); nativeVibrate.t = null;
   const seq = Array.isArray(p) ? p.slice() : [p];
@@ -741,6 +749,7 @@ function pickVoice(){
 if ('speechSynthesis' in window) { try { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; } catch(e){} }
 function unlockAudio(){ try { audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)(); audioCtx.resume(); } catch(e){} }
 function beep(times = 3){
+  if (NATIVE && NP.RouteGuard && NP.RouteGuard.beep) { NP.RouteGuard.beep({times}).catch(() => {}); return times*350; }
   if (!audioCtx) return 0;
   const t0 = audioCtx.currentTime;
   for (let i=0;i<times;i++){
@@ -754,7 +763,7 @@ function beep(times = 3){
 }
 function say(text, delay = 0){
   logEvent('voice', text);
-  if (NATIVE && NP.TextToSpeech) { setTimeout(() => nativeSay(text), delay); return; }
+  if (NATIVE && (NP.TextToSpeech || NP.RouteGuard)) { if (delay) setTimeout(() => nativeSay(text), delay); else nativeSay(text); return; }
   if (!('speechSynthesis' in window)) return;
   setTimeout(() => {
     try {
@@ -767,7 +776,7 @@ function say(text, delay = 0){
   }, delay);
 }
 const BUZZ5 = [700,300,700,300,700,300,700,300,700];
-function vibrate(p){ if (NATIVE && NP.Haptics) return nativeVibrate(p); try { return navigator.vibrate ? navigator.vibrate(p) : false; } catch(e){ return false; } }
+function vibrate(p){ if (NATIVE && (NP.Haptics || NP.RouteGuard)) return nativeVibrate(p); try { return navigator.vibrate ? navigator.vibrate(p) : false; } catch(e){ return false; } }
 /* Five strong buzzes. Chrome drops navigator.vibrate when the screen is off or the page is hidden,
    and some phones cut a long pattern short when speech starts, so:
    - each buzz is sent on its own (a cut-short buzz doesn't stop the rest);
@@ -791,6 +800,11 @@ function notifyAlert(body, title){
   } catch(e){ return false; }
 }
 function buzz5(note){
+  if (NATIVE && NP.RouteGuard && NP.RouteGuard.vibrate) {   // the app: one alarm pattern, plays when locked
+    nativeVibrate(BUZZ5);
+    if (document.visibilityState !== 'visible') notifyAlert(note || 'Off route');
+    return true;
+  }
   const sent = vibrate(700);
   for (let i = 1; i < 5; i++) setTimeout(() => vibrate(700), i * 1000);
   if (document.visibilityState !== 'visible') notifyAlert(note || 'Off route');
@@ -1823,7 +1837,8 @@ function start(bus, sim, cands, chosen){
   if (sim) runSim(chosen || cands[0]);
   else if (NATIVE && NP.BackgroundGeolocation) {
     if (NP.RouteGuard) NP.RouteGuard.startTrip().then(st =>
-      logEvent('app', `Screen-off mode: CPU kept awake ${st.awake ? 'yes' : 'NO'}, battery limits ${st.batteryFree ? 'off' : 'ON (set Battery to Unrestricted)'}`)).catch(() => {});
+      logEvent('app', `Screen-off mode: CPU kept awake ${st.awake ? 'yes' : 'NO'}, battery limits ${st.batteryFree ? 'off' : 'ON (set Battery to Unrestricted)'}` +
+        (st.voice ? `, voice ${st.voice}, media volume ${st.mediaVol}, alarm volume ${st.alarmVol}` : ''))).catch(() => {});
     else logEvent('app', 'Old app version: install the new one for screen-off use');
     S.nwatch = nativeWatch(
       l => onFix(l.latitude, l.longitude, l.accuracy, l.speed, l.bearing),
@@ -1846,7 +1861,7 @@ function stop(){
   nativeUnwatch(S.nwatch); S.nwatch = null;
   clearInterval(S.simTimer); S.simTimer = null;
   try { S.wake && S.wake.release(); } catch(e){} S.wake = null;
-  if (NATIVE) { try { NP.RouteGuard && NP.RouteGuard.stopTrip().catch(() => {}); } catch(e){} try { NP.KeepAwake && NP.KeepAwake.allowSleep().catch(() => {}); NP.TextToSpeech && NP.TextToSpeech.stop().catch(() => {}); } catch(e){} }
+  if (NATIVE) { try { NP.RouteGuard && NP.RouteGuard.stopTrip().catch(() => {}); } catch(e){} try { NP.KeepAwake && NP.KeepAwake.allowSleep().catch(() => {}); NP.TextToSpeech && NP.TextToSpeech.stop().catch(() => {}); NP.RouteGuard && NP.RouteGuard.stopSpeaking && NP.RouteGuard.stopSpeaking().catch(() => {}); } catch(e){} }
   else try { speechSynthesis.cancel(); } catch(e){}
   vibrate(0);
   $('lock').hidden = true; resetHome(); show('home');

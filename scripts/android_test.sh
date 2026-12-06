@@ -1,0 +1,20 @@
+#!/bin/bash
+# Screen-off test of the Android app in an emulator (see .github/workflows/android-test.yml).
+set -x
+PKG=io.github.htkim98debug.routeguard
+adb install -r app-test.apk
+for p in ACCESS_FINE_LOCATION ACCESS_COARSE_LOCATION POST_NOTIFICATIONS; do adb shell pm grant $PKG android.permission.$p; done
+adb shell dumpsys deviceidle whitelist +$PKG
+adb shell cmd media_session volume --stream 3 --set 12 || true
+adb shell settings put system screen_off_timeout 600000
+adb shell input keyevent KEYCODE_WAKEUP; adb shell wm dismiss-keyguard
+adb logcat -c
+adb shell am start -n $PKG/.MainActivity
+sleep 20
+adb shell dumpsys activity services $PKG | head -20
+node scripts/android_drive.js; rc=$?
+echo "=== RouteGuard native log"; adb logcat -d -s RouteGuard:* Capacitor/Console:* | tail -120
+echo "=== vibrations"; adb shell dumpsys vibrator_manager | grep -iE "routeguard|$PKG|ignored|usage" | tail -30
+echo "=== audio focus"; adb shell dumpsys audio | grep -iE "focus|$PKG" | tail -20
+echo "=== TTS engines"; adb shell cmd package query-services -a android.intent.action.TTS_SERVICE | grep -i packageName | head
+exit $rc

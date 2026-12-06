@@ -49,6 +49,7 @@ edit('android/app/src/main/AndroidManifest.xml', lambda s: s.replace(
     '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.INTERNET" />\n'
     '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n'
-    '    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />'))
+    '    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />\n'
+    '    <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>'))
 
 print('patch_android: done, versionCode', run)

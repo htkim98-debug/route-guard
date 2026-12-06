@@ -1,0 +1,57 @@
+name: Android app screen-off test
+
+# Runs the Android app in an emulator against this branch's page, starts a trip, turns the
+# screen off, drives along and then off the route with fake GPS, and prints what the app did
+# (voice, beeps, vibration, trip log). Start it by hand from the Actions tab.
+on:
+  workflow_dispatch:
+
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Build a test app that opens this branch's page
+        run: |
+          cd android-app
+          python3 - <<'PY'
+          import json; c = json.load(open('capacitor.config.json'))
+          c['server'] = {'url': 'http://10.0.2.2:8080/index.html', 'cleartext': True, 'androidScheme': 'http'}
+          json.dump(c, open('capacitor.config.json', 'w'), indent=2)
+          PY
+          npm ci --no-audit --no-fund
+          npx cap add android
+          python3 ../scripts/patch_android.py
+          npx cap sync android
+          cd android && ./gradlew assembleDebug --no-daemon -q
+          cp app/build/outputs/apk/debug/app-debug.apk ../../app-test.apk
+
+      - name: Serve the page
+        run: |
+          (python3 -m http.server 8080 --bind 0.0.0.0 > /tmp/http.log 2>&1 &)
+          npm install --no-save playwright@1.49.1
+          sleep 2; curl -sI http://127.0.0.1:8080/index.html | head -1
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+
+      - name: Run the test in an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/android_test.sh

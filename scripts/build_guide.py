@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 2                # 2: map-matching detours into side streets removed
+CACHE_V = 3                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -116,6 +116,38 @@ def heading_near(pts, cum, i, after):
     if j == i: return None
     return bearing(pts[i], pts[j]) if after else bearing(pts[j], pts[i])
 
+def track(line, rp, rc):
+    """Position along the timetable line of every point of the road-map route, followed step by step,
+    so a route that comes back along the same road (a loop into a school and out again) keeps each
+    turn in its own place instead of the nearest pass."""
+    out, prev_s, prev_rc, lost = [], 0.0, 0.0, False
+    for i, p in enumerate(rp):
+        step = rc[i] - prev_rc
+        d, s = line.locate(p, prev_s - 15, prev_s + step * 1.5 + 30)
+        if d > 40:                                  # off the line (side street) or lost: look further ahead
+            d2, s2 = line.locate(p, prev_s - 15, prev_s + step * 1.5 + 400)
+            if d2 <= 25: d, s = d2, s2
+        if d <= 40:
+            prev_s, prev_rc = max(prev_s, s) if s >= prev_s - 15 else prev_s, rc[i]
+        out.append(prev_s)
+    return out
+
+def roundabout_turn(rp, rc, b, e):
+    """Turn through a roundabout, from the road before it to the road after it. Measured both close in
+    and further out, taking the smaller: close in, the curve of the roundabout itself can add 40 degrees;
+    further out, the next corner can."""
+    def at(target):
+        return rp[min(range(len(rc)), key=lambda k: abs(rc[k] - target))]
+    nets = []
+    hin, hout = heading_near(rp, rc, b, False), heading_near(rp, rc, e, True)
+    if hin is not None and hout is not None: nets.append(turn(hin, hout))
+    a1, am, a2 = at(rc[b] - 50), at(rc[b] - 30), at(rc[b] - 10)
+    b1, bm, b2 = at(rc[e] + 10), at(rc[e] + 30), at(rc[e] + 50)
+    straight = lambda x, y, z: dist(x, y) > 10 and dist(y, z) > 10 and abs(turn(bearing(x, y), bearing(y, z))) < 25
+    if straight(a1, am, a2) and straight(b1, bm, b2):      # only where no other corner is that close
+        nets.append(turn(bearing(a1, a2), bearing(b1, b2)))
+    return min(nets, key=abs) if nets else 0
+
 def roundabout_text(net, exit_n):
     a = abs(net); ex = f", {ORDINAL[exit_n - 1]} exit" if exit_n and 0 < exit_n <= len(ORDINAL) else ""
     if a <= 40: return f"at the roundabout, go straight ahead{ex}", "s"
@@ -209,18 +241,14 @@ def guide_route(item):
                                    "lon": round(run_at[1], 5), "detail": f"road map up to {round(run_max)} m from the route line for {round(rc[i] - run_start)} m"})
                 run_start = None
         # turns, placed along the timetable line
-        cursor = 0.0; pm = []
+        where_s = track(line, rp, rc); pm = []
         for m in raw:
             if m["type"] not in ROAD_TYPES: continue
             bi = min(m["b"], len(rp) - 1)
-            d, s = line.locate(rp[bi], cursor - 50, cursor + 3000)
-            if d > 150: d, s = line.locate(rp[bi])
-            cursor = max(cursor, s); sg = s0 + s
+            s = where_s[bi]; sg = s0 + s
             if sg < 15 or sg > total - 15: continue
             if m["type"] == 26:
-                hin = heading_near(rp, rc, bi, False)
-                hout = heading_near(rp, rc, min(m["e"], len(rp) - 1), True)
-                net = 0 if hin is None or hout is None else turn(hin, hout)
+                net = roundabout_turn(rp, rc, bi, min(m["e"], len(rp) - 1))
                 text, dr = roundabout_text(net, m.get("roundabout_exit_count"))
                 pm.append((s, rc[bi], m["type"], [round(sg), dr, text])); continue
             text = (m.get("instruction") or "").rstrip().rstrip(".")

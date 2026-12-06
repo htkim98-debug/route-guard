@@ -716,7 +716,15 @@ if (NATIVE) {
   setTimeout(() => {
     const B = NP.BackgroundGeolocation;
     const p = B && B.requestPermissions ? B.requestPermissions().catch(() => {}) : Promise.resolve();
-    p.then(() => nativeSetup());
+    p.then(() => nativeSetup()).then(() => {
+      const R = NP.RouteGuard;
+      if (!R) {   // installed before the screen-off fix: ask for the new app
+        const w = $('envWarn'); w.hidden = false;
+        w.innerHTML = 'Please install the new version of the app so it keeps working with the screen off: <a href="https://htkim98-debug.github.io/route-guard/route-guard.apk">download Route Guard</a>.';
+        return;
+      }
+      R.getStatus().then(st => { if (!st.batteryFree) R.askBattery().catch(() => {}); }).catch(() => {});
+    });
   }, 800);
 }
 else if (/Android/i.test(navigator.userAgent)) document.getElementById('apkHint').hidden = false;
@@ -1811,6 +1819,9 @@ function start(bus, sim, cands, chosen){
   show('drive'); setView('wait'); keepAwake();
   if (sim) runSim(chosen || cands[0]);
   else if (NATIVE && NP.BackgroundGeolocation) {
+    if (NP.RouteGuard) NP.RouteGuard.startTrip().then(st =>
+      logEvent('app', `Screen-off mode: CPU kept awake ${st.awake ? 'yes' : 'NO'}, battery limits ${st.batteryFree ? 'off' : 'ON (set Battery to Unrestricted)'}`)).catch(() => {});
+    else logEvent('app', 'Old app version: install the new one for screen-off use');
     S.nwatch = nativeWatch(
       l => onFix(l.latitude, l.longitude, l.accuracy, l.speed, l.bearing),
       err => { const m = (err && err.message) || String(err); logEvent('gps', 'GPS error: ' + m);
@@ -1832,7 +1843,7 @@ function stop(){
   nativeUnwatch(S.nwatch); S.nwatch = null;
   clearInterval(S.simTimer); S.simTimer = null;
   try { S.wake && S.wake.release(); } catch(e){} S.wake = null;
-  if (NATIVE) { try { NP.KeepAwake && NP.KeepAwake.allowSleep().catch(() => {}); NP.TextToSpeech && NP.TextToSpeech.stop().catch(() => {}); } catch(e){} }
+  if (NATIVE) { try { NP.RouteGuard && NP.RouteGuard.stopTrip().catch(() => {}); } catch(e){} try { NP.KeepAwake && NP.KeepAwake.allowSleep().catch(() => {}); NP.TextToSpeech && NP.TextToSpeech.stop().catch(() => {}); } catch(e){} }
   else try { speechSynthesis.cancel(); } catch(e){}
   vibrate(0);
   $('lock').hidden = true; resetHome(); show('home');

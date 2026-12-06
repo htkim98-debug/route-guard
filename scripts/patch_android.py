@@ -40,4 +40,15 @@ bg = 'node_modules/@capacitor-community/background-geolocation/android/build.gra
 s = open(bg).read()
 if "'proguard-android.txt'" in s:
     open(bg, 'w').write(s.replace("'proguard-android.txt'", "'proguard-android-optimize.txt'"))
+# Route Guard's own native code (wake lock during a trip, battery settings).
+import shutil
+src_dir = 'android/app/src/main/java/io/github/htkim98debug/routeguard'
+for f in ('MainActivity.java', 'RouteGuardPlugin.java'):
+    shutil.copy(os.path.join('native', f), os.path.join(src_dir, f))
+edit('android/app/src/main/AndroidManifest.xml', lambda s: s.replace(
+    '<uses-permission android:name="android.permission.INTERNET" />',
+    '<uses-permission android:name="android.permission.INTERNET" />\n'
+    '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n'
+    '    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />'))
+
 print('patch_android: done, versionCode', run)

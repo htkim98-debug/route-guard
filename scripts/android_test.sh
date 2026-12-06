@@ -15,6 +15,8 @@ adb shell dumpsys activity services $PKG | head -20
 node scripts/android_drive.js; rc=$?
 echo "=== RouteGuard native log"; adb logcat -d -s RouteGuard:* | tail -150
 echo "=== page and freezer messages"; adb logcat -d | grep -iE "freez|cgroup|chromium.*(hidden|background)|ActivityManager.*$PKG|sandboxed_process" | tail -40
+echo "=== crash and kill messages"; adb logcat -d -b crash | tail -60
+adb logcat -d -b all | grep -iE "AndroidRuntime|has died|Killing [0-9]+:$PKG|$PKG.*(died|killed|crash|ANR)|am_kill|am_proc_died|lowmemorykiller|chromium.*(crash|fatal)|SIG(SEGV|ABRT)" | tail -40
 echo "=== location"; adb shell dumpsys location | grep -iE "$PKG|routeguard" | head -20
 echo "=== vibrations"; adb shell dumpsys vibrator_manager | grep -iE "routeguard|$PKG|ignored|usage" | tail -30
 echo "=== audio focus"; adb shell dumpsys audio | grep -iE "focus|$PKG" | tail -20

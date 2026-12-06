@@ -32,6 +32,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   console.log('--- off the route again', new Date().toISOString());
   for (let i = 0; i < 10; i++, m += 8) { fix(m, 45); await sleep(1000); }
   console.log('screen still:', sh('adb shell dumpsys power | grep -m1 mWakefulness='));
+  console.log('app pid now:', sh('adb shell pidof io.github.htkim98debug.routeguard || echo none'));
   const log = await page.evaluate(() => window.__rg.tripText(window.__rg.trip()));
   console.log('=== TRIP LOG\n' + String(log).split('GPS TRACK')[0]);
   sh('adb shell input keyevent KEYCODE_WAKEUP');

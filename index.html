@@ -703,14 +703,22 @@ function nativeWatch(onPos, onErr){
                 requestPermissions: true, stale: false, distanceFilter: 0}, (loc, err) => {
     if (w.stopped) return;
     if (err) onErr(err); else if (loc) onPos(loc);
-  }).then(id => { w.id = id; if (w.stopped) B.removeWatcher({id}).catch(() => {}); }).catch(onErr);
+  }).then(id => { w.id = id; logEvent('gps', 'Android app: background GPS on (works with the screen off)'); if (w.stopped) B.removeWatcher({id}).catch(() => {}); }).catch(onErr);
   return w;
 }
 function nativeUnwatch(w){
   if (!w) return; w.stopped = true;
   if (w.id != null) NP.BackgroundGeolocation.removeWatcher({id: w.id}).catch(() => {});
 }
-if (NATIVE) document.documentElement.classList.add('native-app');
+if (NATIVE) {
+  document.documentElement.classList.add('native-app');
+  // Ask for location and notifications as soon as the app opens, not only at the first trip.
+  setTimeout(() => {
+    const B = NP.BackgroundGeolocation;
+    const p = B && B.requestPermissions ? B.requestPermissions().catch(() => {}) : Promise.resolve();
+    p.then(() => nativeSetup());
+  }, 800);
+}
 else if (/Android/i.test(navigator.userAgent)) document.getElementById('apkHint').hidden = false;
 
 /* ---------- Alerts ---------- */
@@ -1352,7 +1360,7 @@ function saveTrip(force){
 }
 const hhmmss = t => new Date(t).toLocaleTimeString('en-AU', {hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false});
 const dayStr = t => new Date(t).toLocaleDateString('en-AU', {weekday: 'short', day: 'numeric', month: 'short', year: 'numeric'});
-const KIND = {voice: 'Voice', off: 'Off route', on: 'Back on', end: 'End', stop: 'Stop', guide: 'Guidance', detour: 'Way back', gps: 'GPS', screen: 'Screen'};
+const KIND = {voice: 'Voice', off: 'Off route', on: 'Back on', end: 'End', stop: 'Stop', guide: 'Guidance', detour: 'Way back', gps: 'GPS', screen: 'Screen', app: 'App'};
 function tripTitle(t){ return `Bus ${t.bus}${t.dest ? ' → ' + t.dest : ''}${t.sim ? ' (simulation)' : ''}`; }
 function tripMeta(t){
   const mins = Math.max(1, Math.round((t.t1 - t.t0) / 60000)), offs = t.ev.filter(e => e.k === 'off').length;
@@ -1789,6 +1797,7 @@ function start(bus, sim, cands, chosen){
   if (!cands || !cands.length) return;
   unlockAudio(); askNotify(); vibrate(100);
   logStart(bus, sim, cands, chosen);
+  logEvent('app', NATIVE ? 'Running in the Android app' : 'Running in the web browser (keep the screen on)');
   say(chosen && chosen.charter ? `Charter to ${chosen.dest}.` : sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
   Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
     finished:false, nearEnd:false, travelled:0, lastOn:null, lastOnRoute:null, detour:null, detourAt:0, detourBusy:false, joined:false, offRoute:false,

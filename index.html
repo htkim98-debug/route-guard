@@ -1836,6 +1836,8 @@ function start(bus, sim, cands, chosen){
   show('drive'); setView('wait'); keepAwake();
   if (sim) runSim(chosen || cands[0]);
   else if (NATIVE && NP.BackgroundGeolocation) {
+    clearInterval(S.pingT);
+    if (NP.RouteGuard && NP.RouteGuard.ping) S.pingT = setInterval(() => NP.RouteGuard.ping({note: `${document.visibilityState} fixes ${trip ? trip.tr.length : 0}`}).catch(() => {}), 5000);
     if (NP.RouteGuard) NP.RouteGuard.startTrip().then(st =>
       logEvent('app', `Screen-off mode: CPU kept awake ${st.awake ? 'yes' : 'NO'}, battery limits ${st.batteryFree ? 'off' : 'ON (set Battery to Unrestricted)'}` +
         (st.voice ? `, voice ${st.voice}, media volume ${st.mediaVol}, alarm volume ${st.alarmVol}` : ''))).catch(() => {});
@@ -1858,7 +1860,7 @@ function stop(){
   if (trip) { logEvent('stop', 'Stopped'); saveTrip(true); trip = null; }
   S.on = false;
   if (S.watch != null) navigator.geolocation.clearWatch(S.watch); S.watch = null;
-  nativeUnwatch(S.nwatch); S.nwatch = null;
+  nativeUnwatch(S.nwatch); S.nwatch = null; clearInterval(S.pingT);
   clearInterval(S.simTimer); S.simTimer = null;
   try { S.wake && S.wake.release(); } catch(e){} S.wake = null;
   if (NATIVE) { try { NP.RouteGuard && NP.RouteGuard.stopTrip().catch(() => {}); } catch(e){} try { NP.KeepAwake && NP.KeepAwake.allowSleep().catch(() => {}); NP.TextToSpeech && NP.TextToSpeech.stop().catch(() => {}); NP.RouteGuard && NP.RouteGuard.stopSpeaking && NP.RouteGuard.stopSpeaking().catch(() => {}); } catch(e){} }

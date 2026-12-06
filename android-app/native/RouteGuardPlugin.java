@@ -190,6 +190,12 @@ public class RouteGuardPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void ping(PluginCall call) {
+        Log.i(TAG, "page alive " + call.getString("note", ""));
+        call.resolve();
+    }
+
+    @PluginMethod
     public void getStatus(PluginCall call) {
         call.resolve(status());
     }

@@ -24,10 +24,13 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   sh('adb shell input keyevent KEYCODE_SLEEP');
   await sleep(1500);
   console.log('screen:', sh('adb shell dumpsys power | grep -m1 mWakefulness='));
-  for (let i = 0; i < 30; i++, m += 12) { fix(m, 0); await sleep(1000); }
-  console.log('--- off the route (45 m to the side) at', m, 'm');
-  for (let i = 0; i < 12; i++, m += 8) { fix(m, 45); await sleep(1000); }
-  for (let i = 0; i < 10; i++, m += 12) { fix(m, 0); await sleep(1000); }
+  for (let i = 0; i < 15; i++, m += 12) { fix(m, 0); await sleep(1000); }
+  console.log('--- off the route (45 m to the side) at', m, 'm', new Date().toISOString());
+  for (let i = 0; i < 10; i++, m += 8) { fix(m, 45); await sleep(1000); }
+  console.log('--- back on the route, driving on for 90 s', new Date().toISOString());
+  for (let i = 0; i < 90; i++, m += 12) { fix(m, 0); await sleep(1000); }
+  console.log('--- off the route again', new Date().toISOString());
+  for (let i = 0; i < 10; i++, m += 8) { fix(m, 45); await sleep(1000); }
   console.log('screen still:', sh('adb shell dumpsys power | grep -m1 mWakefulness='));
   const log = await page.evaluate(() => window.__rg.tripText(window.__rg.trip()));
   console.log('=== TRIP LOG\n' + String(log).split('GPS TRACK')[0]);

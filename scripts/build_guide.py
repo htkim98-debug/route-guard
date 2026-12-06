@@ -149,6 +149,18 @@ def match_piece(piece, radius=30):
             raw.append(dict(m, b=m["begin_shape_index"] + off, e=m.get("end_shape_index", m["begin_shape_index"]) + off))
     return pts, raw
 
+DUMP = set()             # route shapes whose raw road-map match is printed (SHOW_BUS), to replay the turn logic offline
+
+def encode(pts, p=1e6):
+    out, plat, plon = [], 0, 0
+    for la, lo in pts:
+        for v, prev in ((round(la * p), plat), (round(lo * p), plon)):
+            d = v - prev; d = ~(d << 1) if d < 0 else d << 1
+            while d >= 0x20: out.append(chr((0x20 | (d & 0x1f)) + 63)); d >>= 5
+            out.append(chr(d + 63))
+        plat, plon = round(la * p), round(lo * p)
+    return "".join(out)
+
 def guide_route(item):
     """Turn list for one route shape: [[s, dir, text], ...] along the timetable line, plus problems."""
     rid, poly = item
@@ -165,6 +177,10 @@ def guide_route(item):
             for radius in (30, 75):          # wider search when the line is off the road (bus lanes, new roads)
                 try:
                     rp, raw = match_piece(piece, radius)
+                    if rid in DUMP:
+                        print("DUMP " + json.dumps({"rid": rid, "c": c, "radius": radius, "rp": encode(rp), "raw": [
+                            {k: m.get(k) for k in ("type", "instruction", "b", "e", "roundabout_exit_count", "street_names")}
+                            for m in raw]}), flush=True)
                     rc = cum_dist(rp)
                     if abs(rc[-1] - want) > max(300, want * 0.1):
                         raise ValueError(f"poor match ({round(rc[-1])} m vs {round(want)} m)")
@@ -259,6 +275,12 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
             where.setdefault(key, []).append((fn, d["city"], d["bus"], v["headsign"]))
             c = cache.get(key)
             if not (c and c.get("v") == CACHE_V): work[key] = v["poly"]
+    show = {b.strip().upper() for b in os.environ.get("SHOW_BUS", "").split(",") if b.strip()}
+    for key, places in where.items():
+        if any(bus.upper() in show for _, _, bus, _ in places):
+            DUMP.add(key); work[key] = places and next(v["poly"] for fn in [places[0][0]] for v in json.load(open(fn))["directions"]
+                                                        if v["id"] + "|" + hashlib.sha1(v["poly"].encode()).hexdigest()[:12] == key)
+            print(f"DUMPPOLY {key} {work[key]}")
     print(f"{len(where)} route shapes, {len(where) - len(work)} from cache, {len(work)} to match")
     t0 = time.time(); done = 0
     procs = max(1, os.cpu_count() or 1)
@@ -286,7 +308,6 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
         with open(fn, "w") as f: json.dump(d, f, separators=(",", ":"))
 
     # SHOW_BUS="642X,600": print those buses' turns in the build log (to check a route without driving it)
-    show = {b.strip().upper() for b in os.environ.get("SHOW_BUS", "").split(",") if b.strip()}
     for fn in files:
         with open(fn) as f: d = json.load(f)
         if d["bus"].upper() not in show: continue

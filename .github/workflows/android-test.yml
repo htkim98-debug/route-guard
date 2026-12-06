@@ -2,9 +2,12 @@ name: Android app screen-off test
 
 # Runs the Android app in an emulator against this branch's page, starts a trip, turns the
 # screen off, drives along and then off the route with fake GPS, and prints what the app did
-# (voice, beeps, vibration, trip log). Start it by hand from the Actions tab.
+# (voice, beeps, vibration, trip log). Runs on test branches, or by hand from the Actions tab.
 on:
   workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: ["android-app/**", "scripts/android_*", "scripts/patch_android.py", ".github/workflows/android-test.yml"]
 
 jobs:
   emulator:

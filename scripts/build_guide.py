@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 1
+CACHE_V = 2                # 2: map-matching detours into side streets removed
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -95,6 +95,17 @@ class Line:
             d = math.hypot(px - ax - t * dx, py - ay - t * dy)
             if d < best[0]: best = (d, self.cum[i] + t * (self.cum[i + 1] - self.cum[i]))
         return best      # (distance from the line, position along it)
+    def at(self, s):
+        s = max(0.0, min(self.cum[-1], s))
+        i = max(0, min(len(self.xy) - 2, bisect.bisect_right(self.cum, s) - 1))
+        L = self.cum[i + 1] - self.cum[i]; t = (s - self.cum[i]) / L if L else 0.0
+        x = self.xy[i][0] + t * (self.xy[i + 1][0] - self.xy[i][0]); y = self.xy[i][1] + t * (self.xy[i + 1][1] - self.xy[i][1])
+        return (y / 111320, x / self.k)
+    def turn_at(self, s, span=30):
+        """How much the line itself turns at s (degrees), from span metres before to span metres after."""
+        a, b, c = self.at(s - span), self.at(s), self.at(s + span)
+        if dist(a, b) < 5 or dist(b, c) < 5: return 0.0
+        return turn(bearing(a, b), bearing(b, c))
 
 def heading_near(pts, cum, i, after):
     j = i
@@ -145,7 +156,7 @@ def guide_route(item):
     pts = decode(poly)
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
-    man, miss, issues = [], [], []
+    man, miss, issues = [], [], []; spurs = 0
     for c in range(len(cuts) - 1):
         a, b = cuts[c], cuts[c + 1]
         piece = pts[a:b + 1]; s0 = cum[a]
@@ -182,7 +193,7 @@ def guide_route(item):
                                    "lon": round(run_at[1], 5), "detail": f"road map up to {round(run_max)} m from the route line for {round(rc[i] - run_start)} m"})
                 run_start = None
         # turns, placed along the timetable line
-        cursor = 0.0
+        cursor = 0.0; pm = []
         for m in raw:
             if m["type"] not in ROAD_TYPES: continue
             bi = min(m["b"], len(rp) - 1)
@@ -195,13 +206,23 @@ def guide_route(item):
                 hout = heading_near(rp, rc, min(m["e"], len(rp) - 1), True)
                 net = 0 if hin is None or hout is None else turn(hin, hout)
                 text, dr = roundabout_text(net, m.get("roundabout_exit_count"))
-                man.append([round(sg), dr, text]); continue
+                pm.append((s, rc[bi], m["type"], [round(sg), dr, text])); continue
             text = (m.get("instruction") or "").rstrip().rstrip(".")
             if not text: continue
             dr = "r" if m["type"] in RIGHT else "l" if m["type"] in LEFT else "u" if m["type"] in (12, 13) else "s"
-            man.append([round(sg), dr, text[0].lower() + text[1:]])
+            pm.append((s, rc[bi], m["type"], [round(sg), dr, text[0].lower() + text[1:]]))
+        # A U-turn where the timetable line runs on (no turn-back of its own) is the matcher slipping
+        # into a side street and back out (e.g. 635 at Chapel Close, Cherrybrook). Drop the U-turn and
+        # the other turns of that detour: they sit at the same place along the line.
+        drop = set()
+        for k, (su, ru, ty, _) in enumerate(pm):
+            if ty not in (12, 13) or abs(line.turn_at(su)) >= 100: continue
+            spurs += 1
+            for j, (sj, rj, _, _) in enumerate(pm):
+                if abs(sj - su) <= 25 and abs(rj - ru) <= 250: drop.add(j)
+        man += [x[3] for j, x in enumerate(pm) if j not in drop]
     man.sort(key=lambda x: x[0])
-    return rid, {"v": CACHE_V, "ok": len(miss) < len(cuts) - 1, "man": man, "miss": miss, "issues": issues,
+    return rid, {"v": CACHE_V, "ok": len(miss) < len(cuts) - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs,
                  "sec": round(time.time() - t0, 2)}
 
 # ---------- commands ----------
@@ -247,6 +268,8 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
             if done % 250 == 0 or done == len(work):
                 print(f"  {done}/{len(work)} matched, {round(time.time() - t0)} s", flush=True)
     keep = {k: cache[k] for k in where if k in cache}       # drop shapes no longer in the timetables
+    sp = [c.get("spurs", 0) for c in keep.values()]
+    print(f"side-street detours removed: {sum(sp)} in {sum(1 for x in sp if x)} route shapes")
     tmp = cache_path + ".tmp"
     with open(tmp, "w") as f: json.dump(keep, f, separators=(",", ":"))
     os.replace(tmp, cache_path)

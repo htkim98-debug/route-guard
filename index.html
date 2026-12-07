@@ -929,7 +929,8 @@ function makeGuide(route){
     const R = {route, src: miss.length ? 'mixed' : 'road', pts: route.pts, cum: routeCum(route), man: tidyMan(man), s: null, endSaid: false};
     showGuideSrc(R); logEvent('guide', 'Turns prepared in advance (no map server needed)'); return R;
   }
-  const G = {route, src: 'shape', pts: route.pts, cum: cumDist(route.pts), man: findManeuvers(route.pts), s: null, endSaid: false};
+  const sc = cumDist(route.pts);
+  const G = {route, src: 'shape', pts: route.pts, cum: sc, man: addTurnarounds(findManeuvers(route.pts), turnarounds(route.pts, sc), sc[sc.length-1]), s: null, endSaid: false};
   showGuideSrc(G);
   if (settings.guide) roadGuide(route).then(R => {
     if (R && S.on && S.guide && S.guide.route === route) { S.guide = R; showGuideSrc(R); }
@@ -966,7 +967,64 @@ function roundaboutText(net, exitN){
   if (a < 140) return {text: `at the roundabout, turn ${net > 0 ? 'right' : 'left'}${ex}`, dir: net > 0 ? 'right' : 'left'};
   return {text: `at the roundabout, go all the way around${ex}`, dir: 'uturn'};
 }
-function roadManeuvers(legs){
+/* Helpers along a line: the point s metres along it, how much it turns there, where a point lies on it. */
+function lineAt(pts, cum, s){
+  s = Math.max(0, Math.min(cum[cum.length-1], s));
+  let lo = 0, hi = cum.length - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cum[m] <= s) lo = m; else hi = m; }
+  const L = cum[hi] - cum[lo], t = L ? (s - cum[lo]) / L : 0;
+  return [pts[lo][0] + t * (pts[hi][0] - pts[lo][0]), pts[lo][1] + t * (pts[hi][1] - pts[lo][1])];
+}
+function turnAt(pts, cum, s, span){
+  const a = lineAt(pts, cum, s - span), b = lineAt(pts, cum, s), c = lineAt(pts, cum, s + span);
+  if (dist(a[0],a[1],b[0],b[1]) < 5 || dist(b[0],b[1],c[0],c[1]) < 5) return 0;
+  return ((bearing(b[0],b[1],c[0],c[1]) - bearing(a[0],a[1],b[0],b[1]) + 540) % 360) - 180;
+}
+function locateOn(pts, cum, lat, lon){
+  const P = proj(lat), [px, py] = P(lat, lon); let best = {d: Infinity, s: 0};
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax,ay] = P(pts[i][0],pts[i][1]), [bx,by] = P(pts[i+1][0],pts[i+1][1]);
+    const dx = bx-ax, dy = by-ay, L2 = dx*dx + dy*dy;
+    let t = L2 ? ((px-ax)*dx + (py-ay)*dy) / L2 : 0; t = Math.max(0, Math.min(1, t));
+    const d = Math.hypot(px-(ax+t*dx), py-(ay+t*dy));
+    if (d < best.d) best = {d, s: cum[i] + t * (cum[i+1] - cum[i])};
+  }
+  return best;
+}
+/* Places where a route goes to the end of a road (or into a turning circle) and comes back the same
+   way: [{s, L}], L = half the length driven twice (at most 150 m). The road map has no turn there, so
+   "turn around and come back" is added. Back-and-forth wiggles (two such places close together) are
+   left out. Same as the build script does for the timetable routes. */
+function turnarounds(pts, cum){
+  const total = cum[cum.length-1], cand = [], at = s => lineAt(pts, cum, s);
+  const near = (s, L) => { const a = at(s - L), b = at(s + L); return dist(a[0],a[1],b[0],b[1]); };
+  for (let s = 50; s < total - 50; s += 5)
+    if ([25, 40, 60, 80].some(L => s - L >= 0 && s + L <= total && near(s, L) < 12)) cand.push(s);
+  const groups = [];
+  cand.forEach(x => { const g = groups[groups.length-1]; if (g && x - g[g.length-1] <= 10) g.push(x); else groups.push([x]); });
+  const found = groups.map(g => {
+    const c = g.reduce((a, b) => a + b, 0) / g.length; let L = 0;
+    for (let l = 10; l <= 150; l += 5) { if (c - l < 0 || c + l > total || near(c, l) >= 30) break; L = l; }
+    return {s: c, L};
+  });
+  return found.filter(f => f.L >= 20 && !found.some(o => o !== f && Math.abs(o.s - f.s) < 250));
+}
+/* Turn through a roundabout, from the road before it to the road after it: measured close in, and
+   further out where the road is straight there, taking the smaller (close in, the curve of the
+   roundabout itself can add 40 degrees; further out, the next corner can). */
+function roundaboutTurn(pts, cum, b, e){
+  const nets = [], at = s => lineAt(pts, cum, s), tn = (h1, h2) => ((h2 - h1 + 540) % 360) - 180;
+  const hin = headingNear(pts, cum, b, false), hout = headingNear(pts, cum, e, true);
+  if (hin != null && hout != null) nets.push(tn(hin, hout));
+  const [a1, am, a2, b1, bm, b2] = [cum[b]-50, cum[b]-30, cum[b]-10, cum[e]+10, cum[e]+30, cum[e]+50].map(at);
+  const br = (x, y) => bearing(x[0],x[1],y[0],y[1]);
+  const straight = (x, y, z) => dist(x[0],x[1],y[0],y[1]) > 10 && dist(y[0],y[1],z[0],z[1]) > 10 && Math.abs(tn(br(x, y), br(y, z))) < 25;
+  if (straight(a1, am, a2) && straight(b1, bm, b2)) nets.push(tn(br(a1, a2), br(b1, b2)));
+  return nets.length ? nets.reduce((x, y) => Math.abs(y) < Math.abs(x) ? y : x) : 0;
+}
+/* drawn: the route as drawn (or from the timetable), when the road map was matched to it. Used to
+   drop the matcher's slips into a side street and back (a U-turn where the route itself runs on). */
+function roadManeuvers(legs, drawn){
   const pts = [], raw = [];
   for (const leg of legs) {
     const off = pts.length;
@@ -979,18 +1037,44 @@ function roadManeuvers(legs){
     const b = Math.min(m.b, pts.length-1), sAt = cum[b];
     if (sAt < 15 || sAt > total - 15) continue;
     if (m.type === 26) {                                 // roundabout: say which way the bus leaves it
-      const hin = headingNear(pts, cum, b, false), hout = headingNear(pts, cum, Math.min(m.e, pts.length-1), true);
-      const net = hin == null || hout == null ? 0 : ((hout - hin + 540) % 360) - 180;
+      const net = roundaboutTurn(pts, cum, b, Math.min(m.e, pts.length-1));
       const r = roundaboutText(net, m.roundabout_exit_count);
-      man.push({s: sAt, type: 'road', kind: 'roundabout', dir: r.dir, text: r.text});
+      man.push({s: sAt, type: 'road', kind: 'roundabout', dir: r.dir, text: r.text, at: pts[b]});
       continue;
     }
-    const text = (m.instruction || '').replace(/\.\s*$/, '');
+    let text = (m.instruction || '').replace(/\.\s*$/, '');
     if (!text) continue;
-    const dir = RIGHT_TYPES.has(m.type) ? 'right' : LEFT_TYPES.has(m.type) ? 'left' : (m.type === 12 || m.type === 13) ? 'uturn' : 'straight';
-    man.push({s: sAt, type: 'road', dir, text: lowerFirst(text)});
+    let dir = RIGHT_TYPES.has(m.type) ? 'right' : LEFT_TYPES.has(m.type) ? 'left' : (m.type === 12 || m.type === 13) ? 'uturn' : 'straight';
+    // "bear left/right" where the road hardly bends (it just changes its name) is said as "go straight"
+    if ((m.type === 9 || m.type === 16) && Math.max(Math.abs(turnAt(pts, cum, sAt, 20)), Math.abs(turnAt(pts, cum, sAt, 40))) < 20) {
+      text = text.replace(/^Bear (left|right)/, 'Go straight'); dir = 'straight';
+    }
+    man.push({s: sAt, type: 'road', dir, text: lowerFirst(text), u: m.type === 12 || m.type === 13, at: pts[b]});
   }
+  // A U-turn where the route itself runs on is the matcher slipping into a side street and back:
+  // drop it and the other turns of that detour (same place along the route).
+  if (drawn && drawn.length > 2) {
+    const dc = cumDist(drawn), where = man.map(x => locateOn(drawn, dc, x.at[0], x.at[1]).s), drop = new Set();
+    man.forEach((x, k) => {
+      if (!x.u || Math.abs(turnAt(drawn, dc, where[k], 30)) >= 100) return;
+      man.forEach((y, j) => { if (Math.abs(where[j] - where[k]) <= 25 && Math.abs(y.s - x.s) <= 250) drop.add(j); });
+    });
+    for (let j = man.length - 1; j >= 0; j--) if (drop.has(j)) man.splice(j, 1);
+  }
+  man.forEach(x => { delete x.u; delete x.at; });
   return {pts, cum, man};
+}
+/* Add "turn around and come back" at each turn-around of the route, unless the road map has a turn
+   there already (a roundabout gone all the way around, a U-turn). Turns inside the part driven twice
+   (into a turning circle and out) are replaced by it. tas: [{s, L}] in the guidance line's metres. */
+function addTurnarounds(man, tas, total){
+  for (const {s, L} of tas) {
+    if (s < 60 || s > total - 60) continue;
+    if (man.some(m => m.dir === 'uturn' && Math.abs(m.s - s) <= L + 40)) continue;
+    man = man.filter(m => !(m.s >= s - L - 10 && m.s <= s + L + 10 && m.kind !== 'roundabout'));
+    man.push({s, type: 'road', dir: 'uturn', text: 'turn around and come back'});
+  }
+  return man.sort((a, b) => a.s - b.s);
 }
 /* Long routes are matched in pieces of about 8 km, split on straight stretches, so a long trip
    (motorways, tunnels) still gets road-map guidance. A piece that can't be matched keeps the route
@@ -1030,7 +1114,7 @@ async function matchPiece(pts){
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error ? `${res.status} ${j.error}` : 'HTTP ' + res.status);
     if (!j.trip || !j.trip.legs || !j.trip.legs.length) throw new Error('empty answer');
-    const R = roadManeuvers(j.trip.legs);
+    const R = roadManeuvers(j.trip.legs, pts);
     const want = cumDist(pts).pop(), got = R.cum[R.cum.length-1];
     if (Math.abs(got - want) > Math.max(300, want * 0.1)) throw new Error(`poor match (${Math.round(got)} m vs ${Math.round(want)} m)`);
     return R;
@@ -1041,20 +1125,43 @@ async function matchPiece(pts){
 async function roadGuide(route){
   const key = 'rg.road.' + route.id + '.' + route.pts.length;
   const cached = store.get(key, null);
-  if (cached && cached.v === 1) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
-  const cum = routeCum(route), cuts = splitRoute(route.pts, cum);
+  if (cached && cached.v === 2) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
+  const cum = routeCum(route), cuts = splitRoute(route.pts, cum), tas = turnarounds(route.pts, cum);
+  const tipAt = t => lineAt(route.pts, cum, t.s);
+  const tryMatch = async (piece, from) => {
+    try { return await matchPiece(piece); }
+    catch (e1) {                                          // busy server or weak signal: one more try
+      if (!/fetch|timed out|HTTP (429|5\d\d)|^5\d\d /i.test(e1.message)) throw e1;
+      logEvent('guide', `Road map km ${(from/1000).toFixed(1)}: ${e1.message}, trying again`);
+      await new Promise(r => setTimeout(r, 3000));
+      if (!S.on) throw new Error('stopped');
+      return await matchPiece(piece);
+    }
+  };
   const pts = [], man = []; let ok = 0, failed = 0, netFail = false;
   for (let c = 0; c < cuts.length - 1; c++) {
     const piece = route.pts.slice(cuts[c], cuts[c+1] + 1);
     let R;
     try {
-      try { R = await matchPiece(piece); }
-      catch (e1) {                                        // busy server or weak signal: one more try
-        if (!/fetch|timed out|HTTP (429|5\d\d)|^5\d\d /i.test(e1.message)) throw e1;
-        logEvent('guide', `Road map km ${(cum[cuts[c]]/1000).toFixed(1)}: ${e1.message}, trying again`);
-        await new Promise(r => setTimeout(r, 3000));
-        if (!S.on) return null;
-        R = await matchPiece(piece);
+      R = await tryMatch(piece, cum[cuts[c]]);
+      // The road map can't follow a route up a road and back down it: where it skipped a turn-around,
+      // match again with the piece cut there.
+      const skipped = tas.filter(t => t.s > cum[cuts[c]] + 150 && t.s < cum[cuts[c+1]] - 150)
+        .filter(t => { const q = tipAt(t); return locateOn(R.pts, R.cum, q[0], q[1]).d > 30; });
+      if (skipped.length) {
+        const sub = [cuts[c]];
+        skipped.forEach(t => { let i = cuts[c]; while (i < cuts[c+1] && cum[i] < t.s) i++; if (cum[i] - cum[sub[sub.length-1]] >= 150) sub.push(i); });
+        sub.push(cuts[c+1]);
+        if (sub.length > 2) {
+          const parts = [];
+          for (let k = 0; k < sub.length - 1; k++) parts.push(await tryMatch(route.pts.slice(sub[k], sub[k+1] + 1), cum[sub[k]]));
+          const jp = [], jm = [];
+          for (const Q of parts) {
+            const o = jp.length ? cumDist(jp).pop() + dist(jp[jp.length-1][0], jp[jp.length-1][1], Q.pts[0][0], Q.pts[0][1]) : 0;
+            Q.pts.forEach(p => jp.push(p)); Q.man.forEach(m => jm.push(Object.assign({}, m, {s: m.s + o})));
+          }
+          R = {pts: jp, cum: cumDist(jp), man: jm};
+        }
       }
       ok++;
     }
@@ -1070,9 +1177,12 @@ async function roadGuide(route){
     if (!S.on) return null;                               // driver stopped meanwhile
   }
   if (!ok) return null;
-  const pts6 = pts.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]);
+  const pts6 = pts.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]), c6 = cumDist(pts6);
+  const tasRoad = tas.map(t => { const q = tipAt(t), w = locateOn(pts6, c6, q[0], q[1]); return w.d <= 30 ? {s: w.s, L: t.L} : null; }).filter(Boolean);
+  const man2 = addTurnarounds(man.slice().sort((a, b) => a.s - b.s), tasRoad, c6[c6.length-1]);
+  man.length = 0; man2.forEach(m => man.push(m));
   if (!netFail) {                                         // keep it unless a piece failed only for lack of internet
-    const val = JSON.stringify({v: 1, part: failed > 0, pts: pts6, man});
+    const val = JSON.stringify({v: 2, part: failed > 0, pts: pts6, man});
     try { localStorage.setItem(key, val); }
     catch (e) {                                          // phone storage full: drop older routes, try once more
       try { Object.keys(localStorage).filter(k => k.startsWith('rg.road.')).forEach(k => localStorage.removeItem(k)); localStorage.setItem(key, val); } catch (e2) {}
@@ -1913,7 +2023,7 @@ $('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
 })();
 
 saveRoutes(); show(city ? 'home' : 'city');
-window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, loadTrips, tripText, routes: () => routes, trip: () => trip };
+window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, loadTrips, tripText, routes: () => routes, trip: () => trip };
 })();
 </script>
 </body>

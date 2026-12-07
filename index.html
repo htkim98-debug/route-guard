@@ -1505,6 +1505,7 @@ function startCharter(){
 }
 /* Off the route: new route from here to the stops not yet reached. */
 async function charterReroute(lat, lon){
+  if (S.detourBusy && Date.now() - (S.detourAt || 0) > 60000) S.detourBusy = false;   // a search left hanging
   if (S.detourBusy || Date.now() - (S.detourAt || 0) < REPLAN_MS) return;
   S.detourBusy = true; S.detourAt = Date.now();
   const r = S.route, along = S.lastOnRoute && S.lastOnRoute.r === r ? S.lastOnRoute.along : 0;
@@ -1762,6 +1763,8 @@ function rejoinTarget(lat, lon, ahead = REJOIN_AHEAD){
 }
 async function planDetour(lat, lon){
   if (S.route && S.route.charter) return charterReroute(lat, lon);
+  // a search left hanging (the phone froze the app's timers with the screen off) must not block new ones
+  if (S.detourBusy && Date.now() - (S.detourAt || 0) > 30000) S.detourBusy = false;
   if (S.detourBusy || Date.now() - (S.detourAt || 0) < REPLAN_MS) return;
   S.detourBusy = true; S.detourAt = Date.now();
   const size = BUS_SIZE[settings.busType] || BUS_SIZE.single;
@@ -1803,7 +1806,8 @@ async function planDetour(lat, lon){
       return;
     }
   } catch (e) {
-    logEvent('detour', 'No way back found (' + (e && e.message || 'error') + ')');   // keep the left/right hint
+    if (!S.offRoute || S.finished) return;          // back on the route (or trip over) meanwhile: nothing to say
+    logEvent('detour', 'No way back found (' + (e && e.name === 'AbortError' ? 'no answer in time' : e && e.message || 'error') + ')');   // keep the left/right hint
     if (netError(e)) S.detourAt = Date.now() - REPLAN_MS + 3000;                    // network hiccup: try again in 3 s
   }
   finally { S.detourBusy = false; }
@@ -1895,7 +1899,14 @@ function onFix(lat, lon, acc, speed, heading){
   /* Wide roads (motorways, bridges, 8-lane roads): the official route line can be 20-40 m from the lane
      the bus is in. Moving along the route (over 15 km/h, same direction) within 50 m is not off route. A wrong turn or exit
      changes direction or moves further away, and is still caught. */
-  let over = nb.d > thr;
+  /* At roundabouts and sharp corners the bus sweeps wider than the route line, which cuts through
+     the middle (3103 at the Rouse Road roundabout, 21 m): 10 m more room there only. */
+  const thrHere = (() => {
+    if (nb.d <= thr || !nb.r || !nb.r.pts || nb.i == null) return thr;
+    const c = routeCum(nb.r), j = Math.min(nb.i, c.length - 2), sNow = c[j] + (nb.t || 0) * (c[j+1] - c[j]);
+    return Math.max(Math.abs(turnAt(nb.r.pts, c, sNow, 25)), Math.abs(turnAt(nb.r.pts, c, sNow, 40))) >= 45 ? thr + 10 : thr;
+  })();
+  let over = nb.d > thrHere;
   const alongRoute = over && nb.d <= PARALLEL_MAX && S.heading != null && speed != null && speed > 4 && (() => {
     const P = nb.r.pts; let a = nb.i, b = nb.i + 1;      // route direction over about 30 m each way
     while (a > 0 && dist(P[a][0], P[a][1], P[nb.i][0], P[nb.i][1]) < 30) a--;

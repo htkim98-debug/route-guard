@@ -5,4 +5,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          curl -sSL -m 120 "https://files.mobilitydatabase.org/feeds_v2.csv" -o feeds.csv && grep -iE ",AU,Northern Territory|darwin|alice springs" feeds.csv | cut -c1-450 | head -15
+          curl -sSL -m 60 -o page.html -w "page %{http_code}\n" https://dipl.nt.gov.au/data/bus-timetable-data-and-geographic-information || true
+          grep -oiE 'href="[^"]*\.zip[^"]*"' page.html | sort -u | head || true
+          for u in "https://dipl.nt.gov.au/data-feeds/bus-gtfs/google-transit-darwin.zip" "https://dipl.nt.gov.au/data-feeds/bus-gtfs/google-transit-alice-springs.zip"; do
+            echo "== $u"; curl -sSL -m 120 -o f.zip -w "%{http_code} %{size_download} %{url_effective}\n" "$u" || true
+            if unzip -tq f.zip >/dev/null 2>&1; then
+              unzip -l f.zip | tail -12
+              for f in routes trips shapes; do unzip -p f.zip $f.txt | head -2 | cat -A; done
+              unzip -p f.zip calendar.txt | head -3
+            fi
+          done

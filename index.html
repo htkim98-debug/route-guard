@@ -903,12 +903,14 @@ const cap = t => t.charAt(0).toUpperCase() + t.slice(1);
 const fmtDist = d => d < 100 ? `${Math.max(10, Math.round(d/10)*10)} m` : `${Math.round(d/50)*50} m`;
 const sayDist = d => d < 100 ? `${Math.max(10, Math.round(d/10)*10)} metres` : `${Math.round(d/50)*50} metres`;
 /* Road-map turns, tidied for speech:
-   - "A28/Pennant Hills Road" -> "Pennant Hills Road" (road numbers are hard to follow by ear)
+   - "A28/Pennant Hills Road", "Princess Street/21" -> the street name (road numbers are hard to follow by ear)
    - a bare "bear left" just before another turn the same way is dropped
      ("bear left, then bear left onto Crane Road" -> "bear left onto Crane Road") */
 const BARE_TURN = /^(bear|turn|keep|make a sharp) (left|right)$/;
 function tidyMan(man){
-  man = man.map(m => m.text ? Object.assign({}, m, {text: m.text.replace(/\b[AMB]\d{1,3}\/(?=[A-Z])/g, '')}) : Object.assign({}, m));
+  // road numbers: "A28/Pennant Hills Road", "42/Thompsons Road", "Princess Street/21" -> the street name
+  const noRef = t => t.replace(/\b[AMBC]?\d{1,3}\/(?=[A-Z])/g, '').replace(/(?<=[a-z])\/[AMBC]?\d{1,3}\b/g, '');
+  man = man.map(m => m.text ? Object.assign({}, m, {text: noRef(m.text)}) : Object.assign({}, m));
   return man.filter((m, i) => {
     const n = man[i+1];
     return !(m.text && BARE_TURN.test(m.text) && n && n.s - m.s < 150 && n.dir === m.dir);

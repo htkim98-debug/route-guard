@@ -143,6 +143,12 @@ def build(state, st, out_dir, routes, trips, heads, rdesc, ends, shape_zip):
         os.makedirs(cdir, exist_ok=True)
         index = []
         for bus, variants in buses.items():
+            # the same route line run by two operators (Melbourne) is listed once
+            seen = {}
+            for v in sorted(variants, key=lambda v: -v["trips"]):
+                if v["poly"] in seen: seen[v["poly"]]["trips"] += v["trips"]; seen[v["poly"]]["main"] |= v["main"]
+                else: seen[v["poly"]] = v
+            variants = list(seen.values())
             variants.sort(key=lambda v: (v["school"], v["desc"], v["dir"], not v["main"], -v["trips"]))
             with open(os.path.join(cdir, safe(bus) + ".json"), "w") as f:
                 json.dump({"bus": bus, "city": city, "source": st["source"], "updated": updated,

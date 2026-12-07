@@ -995,6 +995,15 @@ function turnAt(pts, cum, s, span){
   if (dist(a[0],a[1],b[0],b[1]) < 5 || dist(b[0],b[1],c[0],c[1]) < 5) return 0;
   return ((bearing(b[0],b[1],c[0],c[1]) - bearing(a[0],a[1],b[0],b[1]) + 540) % 360) - 180;
 }
+/* Net turn (degrees) and sideways step (metres) of a line from span metres before s to span after it. */
+function jogAt(pts, cum, s, span = 60){
+  const a = lineAt(pts, cum, s - span), b = lineAt(pts, cum, s - 15), c = lineAt(pts, cum, s + 15), d = lineAt(pts, cum, s + span), m = lineAt(pts, cum, s);
+  if (dist(a[0],a[1],b[0],b[1]) < 20 || dist(c[0],c[1],d[0],d[1]) < 20) return {net: 180, side: 999};
+  const P = proj(m[0]), [ax, ay] = P(a[0], a[1]), [dx, dy] = P(d[0], d[1]), [mx, my] = P(m[0], m[1]);
+  const L = Math.hypot(dx - ax, dy - ay) || 1;
+  return {net: ((bearing(c[0],c[1],d[0],d[1]) - bearing(a[0],a[1],b[0],b[1]) + 540) % 360) - 180,
+          side: Math.abs((dx - ax) * (my - ay) - (dy - ay) * (mx - ax)) / L};
+}
 function locateOn(pts, cum, lat, lon){
   const P = proj(lat), [px, py] = P(lat, lon); let best = {d: Infinity, s: 0};
   for (let i = 0; i < pts.length - 1; i++) {
@@ -1046,7 +1055,7 @@ function roadManeuvers(legs, drawn){
     for (const p of decodePoly6(leg.shape)) pts.push(p);
     for (const m of leg.maneuvers || []) raw.push(Object.assign({}, m, {b: m.begin_shape_index + off, e: (m.end_shape_index ?? m.begin_shape_index) + off}));
   }
-  const cum = cumDist(pts), total = cum[cum.length-1], man = [];
+  const cum = cumDist(pts), total = cum[cum.length-1], man = []; let drawnCum = null;
   for (const m of raw) {
     if (!ROAD_TYPES.has(m.type)) continue;
     const b = Math.min(m.b, pts.length-1), sAt = cum[b];
@@ -1063,6 +1072,19 @@ function roadManeuvers(legs, drawn){
     // "bear left/right" where the road hardly bends (it just changes its name) is said as "go straight"
     if ((m.type === 9 || m.type === 16) && Math.max(Math.abs(turnAt(pts, cum, sAt, 20)), Math.abs(turnAt(pts, cum, sAt, 40))) < 20) {
       text = text.replace(/^Bear (left|right)/, 'Go straight'); dir = 'straight';
+    }
+    // "turn left/right" where the route carries on the same way, only a few metres to the side: "go
+    // straight" where it hardly bends, "bear" where it bends a little (3103 onto Morris Grove). Sharp
+    // left-then-right steps at offset crossroads stay turns. Measured on the timetable line.
+    if ((m.type === 10 || m.type === 15) && drawn && drawn.length > 2) {
+      const dc = drawnCum || (drawnCum = cumDist(drawn)), w = locateOn(drawn, dc, pts[b][0], pts[b][1]);
+      if (w.d < 30) {
+        const j = jogAt(drawn, dc, w.s), bend = Math.max(Math.abs(turnAt(drawn, dc, w.s, 20)), Math.abs(turnAt(drawn, dc, w.s, 40)));
+        if (Math.abs(j.net) < 25 && j.side < 12 && bend < 60) {
+          if (bend < 30) { text = text.replace(/^Turn (left|right)/, 'Go straight'); dir = 'straight'; }
+          else text = text.replace(/^Turn (left|right)/, 'Bear $1');
+        }
+      }
     }
     man.push({s: sAt, type: 'road', dir, text: lowerFirst(text), u: m.type === 12 || m.type === 13, at: pts[b]});
   }
@@ -1171,7 +1193,7 @@ async function matchPiece(pts, fill){
 async function roadGuide(route){
   const key = 'rg.road.' + route.id + '.' + route.pts.length;
   const cached = store.get(key, null);
-  if (cached && cached.v === 4) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
+  if (cached && cached.v === 5) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
   const cum = routeCum(route), cuts = splitRoute(route.pts, cum), tas = turnarounds(route.pts, cum);
   const tipAt = t => lineAt(route.pts, cum, t.s);
   const tryMatch = async (piece, from) => {
@@ -1232,7 +1254,7 @@ async function roadGuide(route){
   const man2 = addTurnarounds(mergeTangles(man.slice().sort((a, b) => a.s - b.s), pts6, c6), tasRoad, c6[c6.length-1]);
   man.length = 0; man2.forEach(m => man.push(m));
   if (!netFail) {                                         // keep it unless a piece failed only for lack of internet
-    const val = JSON.stringify({v: 4, part: failed > 0, pts: pts6, man});
+    const val = JSON.stringify({v: 5, part: failed > 0, pts: pts6, man});
     try { localStorage.setItem(key, val); }
     catch (e) {                                          // phone storage full: drop older routes, try once more
       try { Object.keys(localStorage).filter(k => k.startsWith('rg.road.')).forEach(k => localStorage.removeItem(k)); localStorage.setItem(key, val); } catch (e2) {}
@@ -2073,7 +2095,7 @@ $('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
 })();
 
 saveRoutes(); show(city ? 'home' : 'city');
-window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, loadTrips, tripText, routes: () => routes, trip: () => trip };
+window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, jogAt, loadTrips, tripText, routes: () => routes, trip: () => trip };
 })();
 </script>
 </body>

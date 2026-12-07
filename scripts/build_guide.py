@@ -21,8 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 8                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
-                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed
+CACHE_V = 9                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -102,6 +102,17 @@ class Line:
         L = self.cum[i + 1] - self.cum[i]; t = (s - self.cum[i]) / L if L else 0.0
         x = self.xy[i][0] + t * (self.xy[i + 1][0] - self.xy[i][0]); y = self.xy[i][1] + t * (self.xy[i + 1][1] - self.xy[i][1])
         return (y / 111320, x / self.k)
+    def jog(self, s, span=60):
+        """(net turn in degrees, sideways step in metres) of the line from span metres before s to span
+        metres after it: a turn that is only a little sideways step (a school drive meeting a street at
+        an angle) leaves the bus heading the way it was."""
+        a, b, c, d, m = self.at(s - span), self.at(s - 15), self.at(s + 15), self.at(s + span), self.at(s)
+        if dist(a, b) < 20 or dist(c, d) < 20: return 180.0, 999.0
+        k = math.cos(math.radians(m[0]))
+        ax, ay, dx, dy, mx, my = a[1] * 111320 * k, a[0] * 111320, d[1] * 111320 * k, d[0] * 111320, m[1] * 111320 * k, m[0] * 111320
+        L = math.hypot(dx - ax, dy - ay) or 1.0
+        side = abs((dx - ax) * (my - ay) - (dy - ay) * (mx - ax)) / L
+        return turn(bearing(a, b), bearing(c, d)), side
     def turn_at(self, s, span=30):
         """How much the line itself turns at s (degrees), from span metres before to span metres after."""
         a, b, c = self.at(s - span), self.at(s), self.at(s + span)
@@ -322,6 +333,17 @@ def guide_route(item):
                 # ("keep left/right") are left as they are.
                 if m["type"] in (9, 16) and max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40))) < 20:
                     text = re.sub(r"^Bear (left|right)", "Go straight", text); dr = "s"
+                # "Turn left/right" where the line carries on the same way, only a few metres to the side:
+                # where it hardly bends there (the road just changes its name at a crossing) it is said as
+                # "go straight"; where it bends a little (3103 onto Morris Grove at William Clarke
+                # College) as "bear left/right". Sharp left-then-right steps (offset crossroads, 549 at
+                # Swansea) and bigger ones (Nelson Road to Hynds Road) stay turns.
+                if m["type"] in (10, 15):
+                    net, side = line.jog(s)
+                    bend = max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40)))
+                    if abs(net) < 25 and side < 12 and bend < 60:
+                        if bend < 30: text = re.sub(r"^Turn (left|right)", "Go straight", text); dr = "s"
+                        else: text = re.sub(r"^Turn (left|right)", r"Bear \1", text)
                 pm.append((s, rc[bi], m["type"], [round(sg), dr, text[0].lower() + text[1:]]))
             # A U-turn where the timetable line runs on (no turn-back of its own) is the matcher slipping
             # into a side street and back out (e.g. 635 at Chapel Close, Cherrybrook). Drop the U-turn and

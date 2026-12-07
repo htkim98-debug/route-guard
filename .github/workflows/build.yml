@@ -147,6 +147,7 @@ jobs:
             https://www.transperth.wa.gov.au/TimetablePDFs/GoogleTransit/Production/google_transit.zip \
             || { echo "::warning::No Western Australia timetables today"; rm -f wa/google_transit.zip; }
           ls -la wa
+          for f in routes trips shapes; do unzip -p wa/google_transit.zip $f.txt | head -2 | cat -A; done || true
 
       - name: Build per-route files
         run: |

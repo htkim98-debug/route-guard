@@ -57,7 +57,10 @@ def encode(points):
 
 def rows(z, name):
     with z.open(name) as f:
-        yield from csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig"))
+        rd = csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig"))
+        if rd.fieldnames:   # Transperth writes "shape_id, shape_pt_lat, ..." style headers
+            rd.fieldnames = [h.strip().strip('"').lower() for h in rd.fieldnames]
+        yield from rd
 
 def main(state, out_dir, zip_paths):
     st = STATES[state]; CITIES[:] = st["cities"]

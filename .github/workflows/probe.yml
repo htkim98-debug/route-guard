@@ -5,18 +5,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          for u in https://www.transport.act.gov.au/googletransit/google_transit.zip \
-                   https://files.transport.act.gov.au/feeds/lightrail.zip; do
-            echo "== $u"; curl -sSL -m 180 -o f.zip -w "%{http_code} %{size_download} %{url_effective}\n" "$u" || true
-            unzip -l f.zip 2>/dev/null | tail -14 || true
-            for f in agency routes trips shapes; do unzip -p f.zip $f.txt 2>/dev/null | head -3 | cat -A; done
-            python3 - <<'P' || true
-          import zipfile,csv,io,collections
-          z=zipfile.ZipFile('f.zip'); r=list(csv.DictReader(io.TextIOWrapper(z.open('routes.txt'),'utf-8-sig')))
-          print(len(r), collections.Counter(x['route_type'] for x in r))
-          s=list(csv.DictReader(io.TextIOWrapper(z.open('stops.txt'),'utf-8-sig')))
-          lat=[float(x['stop_lat']) for x in s if x['stop_lat']]; lon=[float(x['stop_lon']) for x in s if x['stop_lon']]
-          print('lat',min(lat),max(lat),'lon',min(lon),max(lon))
-          P
-            rm -f f.zip
-          done
+          curl -sSL -m 60 -o page.html -w "dev page %{http_code}\n" "https://www.transport.act.gov.au/contact-us/information-for-developers" || true
+          grep -oiE 'href="[^"]*(gtfs|transit|\.zip|developer|licen)[^"]*"' page.html | sort -u | head -20 || true
+          head -c 400 page.html | strings | head -5; echo
+          curl -sSL -m 120 "https://files.mobilitydatabase.org/feeds_v2.csv" -o feeds.csv -w "catalog %{http_code}\n" && head -1 feeds.csv && grep -iE "canberra|Australian Capital" feeds.csv | cut -c1-500 | head -10

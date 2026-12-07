@@ -139,6 +139,15 @@ jobs:
           done
           ls -la qld
 
+      - name: Download Transperth and TransRegional (Western Australia) bus timetables (GTFS)
+        continue-on-error: true
+        run: |
+          mkdir -p wa
+          curl -fsSL --retry 4 --retry-all-errors --retry-delay 20 -o wa/google_transit.zip \
+            https://www.transperth.wa.gov.au/TimetablePDFs/GoogleTransit/Production/google_transit.zip \
+            || { echo "::warning::No Western Australia timetables today"; rm -f wa/google_transit.zip; }
+          ls -la wa
+
       - name: Build per-route files
         run: |
           mkdir -p site
@@ -154,6 +163,10 @@ jobs:
               || echo "::warning::Queensland routes not built"
           else echo "::warning::No Queensland timetables today"; fi
           rm -rf qld
+          if [ -f wa/google_transit.zip ]; then
+            python3 scripts/build_gtfs.py wa site/data wa/google_transit.zip || echo "::warning::Western Australia routes not built"
+          else echo "::warning::No Western Australia timetables today"; fi
+          rm -rf wa
           cp index.html sw.js site/
           touch site/.nojekyll
 
@@ -176,7 +189,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: valhalla
-          key: valhalla-au-v3-${{ steps.when.outputs.week }}
+          key: valhalla-au-v4-${{ steps.when.outputs.week }}
 
       - name: Build the road map from OpenStreetMap
         if: steps.roadmap.outputs.cache-hit != 'true' && steps.engine.outcome == 'success'
@@ -184,14 +197,15 @@ jobs:
           set +e
           sudo apt-get install -y -qq osmium-tool > /dev/null
           curl -fsSL --retry 6 --retry-all-errors --retry-delay 30 -o australia.osm.pbf https://download.geofabrik.de/australia-oceania/australia-latest.osm.pbf \
-            && osmium extract -b 150.1,-35.1,152.5,-32.2 -s smart -o nsw.osm.pbf australia.osm.pbf \
-            && osmium extract -b 143.3,-38.8,146.1,-36.4 -s smart -o vic.osm.pbf australia.osm.pbf \
-            && osmium extract -b 151.6,-28.5,153.7,-26.1 -s smart -o seq.osm.pbf australia.osm.pbf \
-            && osmium extract -b 145.4,-17.4,146.0,-16.5 -s smart -o cns.osm.pbf australia.osm.pbf \
-            && osmium extract -b 146.4,-19.6,147.1,-19.0 -s smart -o tsv.osm.pbf australia.osm.pbf \
+            && ok=1 && for r in nsw:150.1,-35.1,152.5,-32.2 vic:143.3,-38.8,146.1,-36.4 seq:151.6,-28.5,153.7,-26.1 \
+                        cns:145.4,-17.4,146.0,-16.5 tsv:146.4,-19.6,147.1,-19.0 \
+                        per:115.4,-32.8,116.3,-31.3 swa:115.0,-33.8,115.9,-33.0 alb:117.6,-35.2,118.1,-34.8 \
+                        ger:114.4,-29.0,114.9,-28.5 kal:121.2,-31.0,121.7,-30.5; do \
+                 osmium extract -b ${r#*:} -s smart -o part-${r%%:*}.osm.pbf australia.osm.pbf || ok=0; done \
+            && [ $ok = 1 ] \
             && rm australia.osm.pbf \
-            && osmium merge nsw.osm.pbf vic.osm.pbf seq.osm.pbf cns.osm.pbf tsv.osm.pbf -o regions.osm.pbf \
-            && rm nsw.osm.pbf vic.osm.pbf seq.osm.pbf cns.osm.pbf tsv.osm.pbf \
+            && osmium merge part-*.osm.pbf -o regions.osm.pbf \
+            && rm part-*.osm.pbf \
             && python3 scripts/build_guide.py tiles valhalla regions.osm.pbf
           if [ $? -ne 0 ]; then echo "::warning::Road map not built; turns will be worked out on the phone"; rm -rf valhalla; fi
           rm -f australia.osm.pbf *.osm.pbf

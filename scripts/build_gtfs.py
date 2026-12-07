@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build per-route JSON files from a state's bus GTFS feed (Transport for NSW, Transport Victoria, ...).
+"""Build per-route JSON files from a state's bus GTFS feed (Transport for NSW, Transport Victoria, Translink, Transperth).
 
 Usage: python3 scripts/build_gtfs.py <state> site/data feed.zip [feed2.zip ...]
 
@@ -23,6 +23,12 @@ STATES = {
             "cities": [("brisbane", -27.4698, 153.0251, 60), ("goldcoast", -28.0167, 153.4000, 35),
                        ("sunshinecoast", -26.6500, 153.0667, 40), ("toowoomba", -27.5606, 151.9539, 25),
                        ("cairns", -16.9186, 145.7781, 40), ("townsville", -19.2590, 146.8169, 35)]},
+    # one feed for Transperth and the TransRegional town buses
+    "wa": {"source": "Public Transport Authority of WA", "prefix": "pta",
+           "cities": [("perth", -31.9505, 115.8605, 75), ("mandurah", -32.5269, 115.7217, 25),
+                      ("bunbury", -33.3271, 115.6414, 25), ("busselton", -33.6528, 115.3455, 20),
+                      ("albany", -35.0228, 117.8814, 25), ("geraldton", -28.7774, 114.6148, 25),
+                      ("kalgoorlie", -30.7489, 121.4658, 25)]},
 }
 CITIES = []
 MIN_SHARE = 0.02   # keep regular variants that run at least 2% of the bus number's trips in that city

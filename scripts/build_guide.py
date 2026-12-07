@@ -12,7 +12,7 @@ Usage:
   python3 scripts/build_guide.py tiles  <valhalla_dir> <region.osm.pbf> [more.osm.pbf ...]
   python3 scripts/build_guide.py guide  <data_dir> <valhalla_dir> <cache.json> <report_dir>
 """
-import bisect, glob, re, hashlib, json, math, multiprocessing as mp, os, subprocess, sys, time
+import collections, bisect, glob, re, hashlib, json, math, multiprocessing as mp, os, subprocess, sys, time
 
 CHUNK_M = 8000            # match long routes in pieces of about this length
 DIFF_M = 35               # road map further than this from the timetable line ...
@@ -439,9 +439,12 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     # report
     os.makedirs(report_dir, exist_ok=True)
     rows, n_ok, n_part, n_none = [], 0, 0, 0
+    per_city = collections.defaultdict(lambda: [0, 0, 0])
     for key, places in where.items():
         c = keep.get(key)
         if not c: continue
+        k = 2 if not c["ok"] else 1 if c["miss"] else 0
+        per_city[places[0][1]][k] += 1
         if not c["ok"]: n_none += 1
         elif c["miss"]: n_part += 1
         else: n_ok += 1
@@ -462,6 +465,11 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
         name = f"{r['bus']} to {r['to']}"
         if name not in g["routes"]: g["routes"].append(name)
     order = sorted(places.values(), key=lambda g: (-len(g["routes"]), g["r"]["city"]))
+    # per city, in the build log: share of routes with road-map guidance all the way, and where it stops
+    for city, (a, b, n) in sorted(per_city.items()):
+        print(f"city {city}: {a} whole, {b} part, {n} none ({100 * a / max(1, a + b + n):.0f}% whole)")
+        for g in [g for g in order if g["r"]["city"] == city and g["r"]["kind"] == "no_match"][:5]:
+            r = g["r"]; print(f"    can't follow: {r['lat']:.5f},{r['lon']:.5f} {r['detail']} - {', '.join(g['routes'][:4])} ({len(g['routes'])})")
     lines = ["## Turn guidance check", "",
              f"- Route shapes: **{summary['shapes']}** — road map for the whole route: **{n_ok}**, "
              f"for part of it: **{n_part}**, not at all: **{n_none}**",

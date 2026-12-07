@@ -177,6 +177,17 @@ jobs:
           [ -f act/google_transit.zip ] || echo "::warning::No Canberra timetables today (check the ACT_API_KEY secret)"
           ls -la act
 
+      - name: Download Metro Tasmania bus timetables (GTFS)
+        continue-on-error: true
+        run: |
+          for r in Hobart Launceston Burnie; do
+            mkdir -p tas/$r
+            curl -fsSL --retry 4 --retry-all-errors --retry-delay 20 -o tas/$r/google_transit.zip \
+              https://www.metrotas.com.au/wp-content/uploads/transit/$r/google_transit.zip \
+              || { echo "::warning::No Metro Tasmania $r timetables today"; rm -rf tas/$r; }
+          done
+          ls -la tas/*/
+
       - name: Build per-route files
         run: |
           mkdir -p site
@@ -204,6 +215,11 @@ jobs:
             python3 scripts/build_gtfs.py act site/data act/google_transit.zip || echo "::warning::Canberra routes not built"
           fi
           rm -rf act
+          if ls tas/*/google_transit.zip > /dev/null 2>&1; then
+            feeds=(); for r in Hobart Launceston Burnie; do [ -f tas/$r/google_transit.zip ] && feeds+=(tas/$r/google_transit.zip); done
+            python3 scripts/build_gtfs.py tas site/data "${feeds[@]}" || echo "::warning::Tasmania routes not built"
+          else echo "::warning::No Tasmania timetables today"; fi
+          rm -rf tas
           cp index.html sw.js site/
           touch site/.nojekyll
 

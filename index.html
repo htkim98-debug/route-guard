@@ -340,6 +340,7 @@ const CITIES = [
   ['WA','kalgoorlie','Kalgoorlie',-30.7489,121.4658],
   ['ACT','canberra','Canberra',-35.2809,149.1300],
   ['TAS','hobart','Hobart',-42.8821,147.3272], ['TAS','launceston','Launceston',-41.4332,147.1441],
+  ['TAS','burnie','Burnie',-41.0526,145.9061],
   ['NT','darwin','Darwin',-12.4634,130.8456], ['NT','alicesprings','Alice Springs',-23.6980,133.8807]
 ].map(([state,id,name,lat,lon]) => ({state,id,name,lat,lon}));
 const STATE_NAMES = {NSW:'New South Wales',VIC:'Victoria',QLD:'Queensland',SA:'South Australia',WA:'Western Australia',ACT:'Australian Capital Territory',TAS:'Tasmania',NT:'Northern Territory'};
@@ -503,8 +504,8 @@ const OFFICIAL = {sydney:'nsw', newcastle:'nsw', centralcoast:'nsw', wollongong:
   brisbane:'qld', goldcoast:'qld', sunshinecoast:'qld', toowoomba:'qld', cairns:'qld', townsville:'qld',
   perth:'wa', mandurah:'wa', bunbury:'wa', busselton:'wa', albany:'wa', geraldton:'wa', kalgoorlie:'wa',
   adelaide:'sa', murraybridge:'sa', victorharbor:'sa', mountgambier:'sa', whyalla:'sa', portaugusta:'sa', portpirie:'sa', portlincoln:'sa',
-  canberra:'act'};
-const OFFICIAL_NAME = {nsw:'Transport for NSW', vic:'Transport Victoria', qld:'Translink', wa:'Transperth / TransRegional', sa:'Adelaide Metro', act:'Transport Canberra'};
+  canberra:'act', hobart:'tas', launceston:'tas', burnie:'tas'};
+const OFFICIAL_NAME = {nsw:'Transport for NSW', vic:'Transport Victoria', qld:'Translink', wa:'Transperth / TransRegional', sa:'Adelaide Metro', act:'Transport Canberra', tas:'Metro Tasmania'};
 const safeBus = b => b.replace(/[^A-Z0-9]/g, '_');
 function decodePoly(str){
   const pts = []; let i = 0, lat = 0, lon = 0;

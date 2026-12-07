@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build per-route JSON files from a state's bus GTFS feed (Transport for NSW, Transport Victoria, Translink, Transperth, Adelaide Metro, Transport Canberra).
+"""Build per-route JSON files from a state's bus GTFS feed (Transport for NSW, Transport Victoria, Translink, Transperth, Adelaide Metro, Transport Canberra, Metro Tasmania).
 
 Usage: python3 scripts/build_gtfs.py <state> site/data feed.zip [feed2.zip ...]
 
@@ -37,6 +37,10 @@ STATES = {
                       ("portpirie", -33.1858, 138.0169, 15), ("portlincoln", -34.7212, 135.8580, 20)]},
     "act": {"source": "Transport Canberra", "prefix": "tc",
             "cities": [("canberra", -35.2809, 149.1300, 40)]},
+    # one feed per region: Hobart, Launceston, Burnie (north-west coast)
+    "tas": {"source": "Metro Tasmania", "prefix": "mt",
+            "cities": [("hobart", -42.8821, 147.3272, 40), ("launceston", -41.4332, 147.1441, 40),
+                       ("burnie", -41.0526, 145.9061, 40)]},
 }
 CITIES = []
 MIN_SHARE = 0.02   # keep regular variants that run at least 2% of the bus number's trips in that city
@@ -83,6 +87,8 @@ def main(state, out_dir, zip_paths):
 
 def is_bus(r):
     t = (r.get("route_type") or "3").strip()
+    if re.fullmatch(r"[A-Za-z ]+ ferry", (r.get("route_long_name") or "").strip(), re.I):
+        return False      # a ferry filed as a bus (Hobart's "Derwent Ferry"); "Teneriffe Ferry via City" buses stay
     return t == "3" or (t.isdigit() and 700 <= int(t) < 800)
 
 def read_feed(z, ns, routes, trips, heads, rdesc, ends, shape_zip):

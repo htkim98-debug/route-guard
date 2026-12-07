@@ -5,4 +5,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - run: |
-          curl -sSL -m 120 "https://files.mobilitydatabase.org/feeds_v2.csv" -o feeds.csv && grep -iE ",AU,Tasmania|metro tas|hobart|launceston" feeds.csv | cut -c1-420 | head -15
+          for c in Hobart Launceston Burnie; do
+            for u in https://www.metrotas.com.au/wp-content/uploads/transit/$c/google_transit.zip http://www.metrotas.com.au/wp-content/uploads/transit/$c/google_transit.zip; do
+              echo "== $u"; curl -sSL -m 120 -o f.zip -w "%{http_code} %{size_download} %{url_effective}\n" "$u" || true
+              if unzip -tq f.zip >/dev/null 2>&1; then
+                unzip -l f.zip | tail -12
+                for f in routes trips shapes; do unzip -p f.zip $f.txt | head -2 | cat -A; done
+                unzip -p f.zip calendar.txt | head -4
+                unzip -p f.zip feed_info.txt 2>/dev/null | head -3
+                break
+              fi
+            done
+          done

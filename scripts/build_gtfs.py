@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build per-route JSON files from a state's bus GTFS feed (Transport for NSW, Transport Victoria, Translink, Transperth, Adelaide Metro, Transport Canberra, Metro Tasmania).
+"""Build per-route JSON files from a state's bus GTFS feed (Transport for NSW, Transport Victoria, Translink, Transperth, Adelaide Metro, Transport Canberra, Metro Tasmania, NT).
 
 Usage: python3 scripts/build_gtfs.py <state> site/data feed.zip [feed2.zip ...]
 
@@ -8,7 +8,7 @@ and     site/data/<state>/<city>/index.json  (list of bus numbers in that city).
 Each route file lists the directions/variants of that bus number with the
 shape encoded as a Google polyline (precision 5, about 1 m).
 """
-import csv, io, json, math, os, re, sys, zipfile, collections, datetime
+import csv, io, itertools, json, math, os, re, sys, zipfile, collections, datetime
 
 # Per state: who publishes the timetables, the prefix of route ids, and the cities offered in the app:
 # (id, lat, lon, max distance in km from centre). A shape belongs to the nearest city within reach.
@@ -41,6 +41,9 @@ STATES = {
     "tas": {"source": "Metro Tasmania", "prefix": "mt",
             "cities": [("hobart", -42.8821, 147.3272, 40), ("launceston", -41.4332, 147.1441, 40),
                        ("burnie", -41.0526, 145.9061, 40)]},
+    # one feed each for Darwin (with Palmerston) and Alice Springs
+    "nt": {"source": "NT Department of Logistics and Infrastructure", "prefix": "nt",
+           "cities": [("darwin", -12.4634, 130.8456, 45), ("alicesprings", -23.6980, 133.8807, 25)]},
 }
 CITIES = []
 MIN_SHARE = 0.02   # keep regular variants that run at least 2% of the bus number's trips in that city
@@ -69,7 +72,9 @@ def encode(points):
 
 def rows(z, name):
     with z.open(name) as f:
-        rd = csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig"))
+        lines = io.TextIOWrapper(f, encoding="utf-8-sig")
+        first = next((l for l in lines if l.strip()), "")      # Alice Springs' files start with a blank line
+        rd = csv.DictReader(itertools.chain([first], lines))
         if rd.fieldnames:   # Transperth writes "shape_id, shape_pt_lat, ..." style headers
             rd.fieldnames = [h.strip().strip('"').lower() for h in rd.fieldnames]
         yield from rd

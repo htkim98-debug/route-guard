@@ -188,6 +188,17 @@ jobs:
           done
           ls -la tas/*/
 
+      - name: Download Northern Territory bus timetables (GTFS)
+        continue-on-error: true
+        run: |
+          for r in darwin alice; do
+            mkdir -p nt/$r
+            curl -fsSL --retry 4 --retry-all-errors --retry-delay 20 -o nt/$r/google_transit.zip \
+              https://dli.nt.gov.au/data-feeds/bus-gtfs/google-transit-$r.zip \
+              || { echo "::warning::No NT $r timetables today"; rm -rf nt/$r; }
+          done
+          ls -la nt/*/
+
       - name: Build per-route files
         run: |
           mkdir -p site
@@ -220,6 +231,11 @@ jobs:
             python3 scripts/build_gtfs.py tas site/data "${feeds[@]}" || echo "::warning::Tasmania routes not built"
           else echo "::warning::No Tasmania timetables today"; fi
           rm -rf tas
+          if ls nt/*/google_transit.zip > /dev/null 2>&1; then
+            feeds=(); for r in darwin alice; do [ -f nt/$r/google_transit.zip ] && feeds+=(nt/$r/google_transit.zip); done
+            python3 scripts/build_gtfs.py nt site/data "${feeds[@]}" || echo "::warning::Northern Territory routes not built"
+          else echo "::warning::No Northern Territory timetables today"; fi
+          rm -rf nt
           cp index.html sw.js site/
           touch site/.nojekyll
 

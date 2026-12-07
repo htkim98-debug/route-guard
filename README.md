@@ -15,7 +15,7 @@ When the bus is more than 20 m from the route, the phone beeps, vibrates 5 times
   Albany, Geraldton, Kalgoorlie) official Transperth / TransRegional data, South Australian cities (Adelaide,
   Murray Bridge, Victor Harbor, Mount Gambier, Whyalla, Port Augusta, Port Pirie, Port Lincoln) official Adelaide Metro data, and Canberra official Transport Canberra data
   (needs the free `ACT_API_KEY` repository secret; without it Canberra uses OpenStreetMap routes), and Tasmanian cities (Hobart, Launceston, Burnie)
-  official Metro Tasmania data.
+  official Metro Tasmania data, and Darwin and Alice Springs official Northern Territory Government data.
   A GitHub Action downloads the bus GTFS feeds every day, `scripts/build_gtfs.py` turns them into one small
   file per bus number (`data/<state>/<city>/<bus>.json`), and the app plus data are published to GitHub Pages.
 - Other cities use bus routes from OpenStreetMap (Overpass API) until their official feeds are added.

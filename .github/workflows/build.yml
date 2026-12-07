@@ -203,7 +203,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: valhalla
-          key: valhalla-au-v5-${{ steps.when.outputs.week }}
+          key: valhalla-au-v6-${{ steps.when.outputs.week }}
           restore-keys: valhalla-au-    # last good road map, kept if this week's can't be built
 
       - name: Build the road map from OpenStreetMap
@@ -215,14 +215,8 @@ jobs:
           sudo apt-get install -y -qq osmium-tool > /dev/null
           { curl -fsSL --retry 6 --retry-all-errors --retry-delay 30 -o australia.osm.pbf https://download.geofabrik.de/australia-oceania/australia-latest.osm.pbf \
               || curl -fsSL --retry 4 --retry-all-errors --retry-delay 30 -o australia.osm.pbf https://download.openstreetmap.fr/extracts/oceania/australia-latest.osm.pbf; } \
-            && ok=1 && for r in nsw:150.1,-35.1,152.5,-32.2 vic:143.3,-38.8,146.1,-36.4 seq:151.6,-28.5,153.7,-26.1 \
-                        cns:145.4,-17.4,146.0,-16.5 tsv:146.4,-19.6,147.1,-19.0 \
-                        per:115.4,-32.8,116.3,-31.3 swa:115.0,-33.8,115.9,-33.0 alb:117.6,-35.2,118.1,-34.8 \
-                        ger:114.4,-29.0,114.9,-28.5 kal:121.2,-31.0,121.7,-30.5 \
-                        adl:138.3,-35.7,139.4,-34.4 sgf:137.4,-33.3,138.1,-32.4 mtg:140.6,-37.95,140.95,-37.7 \
-                        pli:135.75,-34.8,135.95,-34.65; do \
-                 osmium extract -b ${r#*:} -s smart -o part-${r%%:*}.osm.pbf australia.osm.pbf || ok=0; done \
-            && [ $ok = 1 ] \
+            && python3 scripts/build_guide.py areas site/data areas.json \
+            && ok=1 && for c in areas-*.json; do osmium extract -c $c -s smart australia.osm.pbf || ok=0; done && [ $ok = 1 ] \
             && rm australia.osm.pbf \
             && osmium merge part-*.osm.pbf -o regions.osm.pbf \
             && rm part-*.osm.pbf \
@@ -233,7 +227,7 @@ jobs:
             if [ -d valhalla-old ]; then mv valhalla-old valhalla; echo "map=old" >> "$GITHUB_OUTPUT"; echo "::warning::Road map not built today; using the last one built"
             else echo "::warning::Road map not built; turns will be worked out on the phone"; fi
           fi
-          rm -f australia.osm.pbf *.osm.pbf
+          rm -f australia.osm.pbf *.osm.pbf areas-*.json
           du -sh valhalla 2>/dev/null || true
 
       - name: Keep this week's road map
@@ -241,7 +235,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: valhalla
-          key: valhalla-au-v5-${{ steps.when.outputs.week }}
+          key: valhalla-au-v6-${{ steps.when.outputs.week }}
 
       - name: Restore turn guidance worked out this week (redone in full with each new road map)
         uses: actions/cache@v4

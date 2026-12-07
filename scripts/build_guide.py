@@ -487,7 +487,37 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     with open(os.path.join(report_dir, "guide-report.md"), "w") as f: f.write("\n".join(lines) + "\n")
     print(json.dumps(summary))
 
+def cmd_areas(data_dir, out_path):
+    """osmium extract config: one box per city around all of its routes (plus about 5 km), so the road
+    map covers every route, also the ones running out of town (Coolgardie, Cape Jervis, Mundaring)."""
+    boxes = {}
+    for fn in glob.glob(os.path.join(data_dir, "*", "*", "*.json")):
+        if fn.endswith("index.json"): continue
+        with open(fn) as f: d = json.load(f)
+        b = boxes.setdefault(d["city"], [180, 90, -180, -90])
+        for v in d["directions"]:
+            for la, lo in decode(v["poly"]):
+                b[0] = min(b[0], lo); b[1] = min(b[1], la); b[2] = max(b[2], lo); b[3] = max(b[3], la)
+    M = 0.05
+    bx = [[b[0] - M, b[1] - M, b[2] + M, b[3] + M] for b in boxes.values()]
+    merged = True                                   # boxes that overlap become one (fewer, faster extracts)
+    while merged:
+        merged = False
+        for i in range(len(bx)):
+            for j in range(i + 1, len(bx)):
+                a, b = bx[i], bx[j]
+                if a[0] <= b[2] and b[0] <= a[2] and a[1] <= b[3] and b[1] <= a[3]:
+                    bx[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]; del bx[j]
+                    merged = True; break
+            if merged: break
+    ext = [{"output": f"part-{k}.osm.pbf", "bbox": [round(x, 3) for x in b]} for k, b in enumerate(bx)]
+    # osmium's memory grows with the number of extracts done at once: at most 8 per pass
+    for n in range(0, len(ext), 8):
+        with open(f"{out_path[:-5]}-{n // 8}.json", "w") as f: json.dump({"directory": ".", "extracts": ext[n:n + 8]}, f, indent=1)
+    for e in ext: print(e["output"], e["bbox"])
+
 if __name__ == "__main__":
+    if len(sys.argv) == 4 and sys.argv[1] == "areas": cmd_areas(sys.argv[2], sys.argv[3]); sys.exit()
     if len(sys.argv) >= 4 and sys.argv[1] == "tiles": cmd_tiles(sys.argv[2], sys.argv[3:])
     elif len(sys.argv) == 6 and sys.argv[1] == "guide": cmd_guide(*sys.argv[2:])
     else: sys.exit(__doc__)

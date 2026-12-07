@@ -241,9 +241,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: guide-cache.json
-          # guidance worked out on last week's road map (this week's couldn't be built) is kept apart
-          key: guide-v1-${{ steps.when.outputs.week }}-${{ steps.newmap.outputs.map || 'new' }}-${{ github.run_id }}
-          restore-keys: guide-v1-${{ steps.when.outputs.week }}-${{ steps.newmap.outputs.map || 'new' }}-
+          # m6 = road map v6 (valhalla-au-v6): change both together. Guidance worked out on last week's road map (this week's couldn't be built) is kept apart
+          key: guide-m6-${{ steps.when.outputs.week }}-${{ steps.newmap.outputs.map || 'new' }}-${{ github.run_id }}
+          restore-keys: guide-m6-${{ steps.when.outputs.week }}-${{ steps.newmap.outputs.map || 'new' }}-
 
       - name: Turn guidance for every route, and check every route
         if: steps.engine.outcome == 'success'

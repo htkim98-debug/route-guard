@@ -1,0 +1,24 @@
+name: probe
+on: workflow_dispatch
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for u in https://gtfs.adelaidemetro.com.au/v1/static/latest/google_transit.zip \
+                   https://adelaidemetro.com.au/google_transit.zip; do
+            echo "== $u"; curl -sSL -m 180 -o f.zip -w "%{http_code} %{size_download}\n" "$u" || true
+            unzip -l f.zip 2>/dev/null | tail -12 || true
+            for f in agency routes trips shapes; do unzip -p f.zip $f.txt 2>/dev/null | head -2 | cat -A; done
+            python3 - <<'P' || true
+          import zipfile,csv,io,collections
+          z=zipfile.ZipFile('f.zip'); r=list(csv.DictReader(io.TextIOWrapper(z.open('routes.txt'),'utf-8-sig')))
+          print(collections.Counter(x['route_type'] for x in r))
+          s=list(csv.DictReader(io.TextIOWrapper(z.open('stops.txt'),'utf-8-sig')))
+          lat=[float(x['stop_lat']) for x in s if x['stop_lat']]; lon=[float(x['stop_lon']) for x in s if x['stop_lon']]
+          print('lat',min(lat),max(lat),'lon',min(lon),max(lon))
+          g=collections.Counter((round(float(x['stop_lat'])*2)/2, round(float(x['stop_lon'])*2)/2) for x in s if x['stop_lat'])
+          print(g.most_common(15))
+          P
+            rm -f f.zip
+          done

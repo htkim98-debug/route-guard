@@ -511,9 +511,10 @@ def cmd_areas(data_dir, out_path):
                     merged = True; break
             if merged: break
     ext = [{"output": f"part-{k}.osm.pbf", "bbox": [round(x, 3) for x in b]} for k, b in enumerate(bx)]
-    # osmium's memory grows with the number of extracts done at once: at most 8 per pass
-    for n in range(0, len(ext), 8):
-        with open(f"{out_path[:-5]}-{n // 8}.json", "w") as f: json.dump({"directory": ".", "extracts": ext[n:n + 8]}, f, indent=1)
+    # osmium's memory grows with the number of extracts done at once (8 at once ran the build machine
+    # out of memory): one per pass
+    for n, e in enumerate(ext):
+        with open(f"{out_path[:-5]}-{n}.json", "w") as f: json.dump({"directory": ".", "extracts": [e]}, f, indent=1)
     for e in ext: print(e["output"], e["bbox"])
 
 if __name__ == "__main__":

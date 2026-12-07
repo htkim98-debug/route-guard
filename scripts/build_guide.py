@@ -21,7 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 3                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles
+CACHE_V = 4                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -106,6 +107,30 @@ class Line:
         a, b, c = self.at(s - span), self.at(s), self.at(s + span)
         if dist(a, b) < 5 or dist(b, c) < 5: return 0.0
         return turn(bearing(a, b), bearing(b, c))
+
+def turnarounds(pts):
+    """Places where the route line goes to the end of a road (or into a turning circle) and comes back
+    the same way: [(s, half-length of the part driven twice, max 150 m)]. The road map has no turn
+    there, so the driver hears nothing unless we add one. Back-and-forth wiggles of the line (two such
+    places close together) are left out."""
+    line = Line(pts); total = line.cum[-1]; cand = []
+    s = 50.0
+    while s < total - 50:
+        if any(s - L >= 0 and s + L <= total and dist(line.at(s - L), line.at(s + L)) < 12 for L in (25, 40, 60, 80)):
+            cand.append(s)
+        s += 5
+    groups = []
+    for x in cand:
+        if groups and x - groups[-1][-1] <= 10: groups[-1].append(x)
+        else: groups.append([x])
+    found = []
+    for g in groups:
+        c = sum(g) / len(g); L = 0
+        for l in range(10, 151, 5):
+            if c - l < 0 or c + l > total or dist(line.at(c - l), line.at(c + l)) >= 30: break
+            L = l
+        found.append((c, L))
+    return [(c, L) for c, L in found if L >= 20 and not any(o != c and abs(o - c) < 250 for o, _ in found)]
 
 def heading_near(pts, cum, i, after):
     j = i
@@ -200,6 +225,12 @@ def guide_route(item):
     pts = decode(poly)
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
+    tas = turnarounds(pts)
+    # cut the route at each turn-around too: the road map can't follow a line that turns back on itself
+    for c, _ in tas:
+        i = min(range(len(cum)), key=lambda k: abs(cum[k] - c))
+        if all(abs(cum[i] - cum[j]) >= 150 for j in cuts): cuts.append(i)
+    cuts.sort()
     man, miss, issues = [], [], []; spurs = 0
     for c in range(len(cuts) - 1):
         a, b = cuts[c], cuts[c + 1]
@@ -265,6 +296,15 @@ def guide_route(item):
             for j, (sj, rj, _, _) in enumerate(pm):
                 if abs(sj - su) <= 25 and abs(rj - ru) <= 250: drop.add(j)
         man += [x[3] for j, x in enumerate(pm) if j not in drop]
+    man.sort(key=lambda x: x[0])
+    # "turn around" at each turn-around, unless the road map already has one there (a roundabout gone
+    # all the way around, a U-turn); turns inside the part driven twice (into a turning circle and out)
+    # are replaced by it
+    for c, L in tas:
+        if c < 60 or c > total - 60: continue
+        if any(m[1] == "u" and abs(m[0] - c) <= L + 40 for m in man): continue
+        man = [m for m in man if not (c - L - 10 <= m[0] <= c + L + 10 and "roundabout" not in m[2])]
+        man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
     return rid, {"v": CACHE_V, "ok": len(miss) < len(cuts) - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs,
                  "sec": round(time.time() - t0, 2)}

@@ -1080,15 +1080,23 @@ async function roadGuide(route){
   }
   return {route, src: failed ? 'mixed' : 'road', pts: pts6, cum: cumDist(pts6), man: tidyMan(man), s: null, endSaid: false};
 }
+/* Where the bus is along the route. Where the route goes up a road and comes back down it (to turn
+   around at the end, or into a school and out), both passes are equally close: prefer carrying on
+   from where the bus was, so the turns of the way back are not missed. Going backwards costs a metre
+   per metre and jumping far ahead a little, on top of the distance from the line. */
 function progressOn(G, lat, lon, windowed){
-  const P = proj(lat), [px,py] = P(lat,lon); let best = {d: Infinity, s: 0};
+  const P = proj(lat), [px,py] = P(lat,lon); let best = {d: Infinity, s: 0, c: Infinity};
+  const s0 = G.s;
   for (let i=0;i<G.pts.length-1;i++){
     if (windowed && (G.cum[i+1] < G.s - 150 || G.cum[i] > G.s + 600)) continue;
     const [ax,ay] = P(G.pts[i][0],G.pts[i][1]), [bx,by] = P(G.pts[i+1][0],G.pts[i+1][1]);
     const dx=bx-ax, dy=by-ay, L2=dx*dx+dy*dy;
     let t = L2 ? ((px-ax)*dx+(py-ay)*dy)/L2 : 0; t = Math.max(0, Math.min(1, t));
-    const d = Math.hypot(px-(ax+t*dx), py-(ay+t*dy));
-    if (d < best.d) best = {d, s: G.cum[i] + t*(G.cum[i+1]-G.cum[i])};
+    const d = Math.hypot(px-(ax+t*dx), py-(ay+t*dy)), s = G.cum[i] + t*(G.cum[i+1]-G.cum[i]);
+    let c = d;
+    if (s0 != null) c += windowed ? (s < s0 - 10 ? s0 - 10 - s : 0) + Math.abs(s - s0) * 0.05
+                                  : (s < s0 - 150 ? 50 : 0);
+    if (c < best.c) best = {d, s, c};
   }
   return best;
 }

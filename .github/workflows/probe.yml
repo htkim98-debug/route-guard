@@ -1,0 +1,8 @@
+name: probe
+on: workflow_dispatch
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          curl -sSL -m 120 "https://files.mobilitydatabase.org/feeds_v2.csv" -o feeds.csv && grep -iE ",AU,Northern Territory|darwin|alice springs" feeds.csv | cut -c1-450 | head -15

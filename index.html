@@ -502,8 +502,9 @@ const OFFICIAL = {sydney:'nsw', newcastle:'nsw', centralcoast:'nsw', wollongong:
   melbourne:'vic', geelong:'vic', ballarat:'vic', bendigo:'vic',
   brisbane:'qld', goldcoast:'qld', sunshinecoast:'qld', toowoomba:'qld', cairns:'qld', townsville:'qld',
   perth:'wa', mandurah:'wa', bunbury:'wa', busselton:'wa', albany:'wa', geraldton:'wa', kalgoorlie:'wa',
-  adelaide:'sa', murraybridge:'sa', victorharbor:'sa', mountgambier:'sa', whyalla:'sa', portaugusta:'sa', portpirie:'sa', portlincoln:'sa'};
-const OFFICIAL_NAME = {nsw:'Transport for NSW', vic:'Transport Victoria', qld:'Translink', wa:'Transperth / TransRegional', sa:'Adelaide Metro'};
+  adelaide:'sa', murraybridge:'sa', victorharbor:'sa', mountgambier:'sa', whyalla:'sa', portaugusta:'sa', portpirie:'sa', portlincoln:'sa',
+  canberra:'act'};
+const OFFICIAL_NAME = {nsw:'Transport for NSW', vic:'Transport Victoria', qld:'Translink', wa:'Transperth / TransRegional', sa:'Adelaide Metro', act:'Transport Canberra'};
 const safeBus = b => b.replace(/[^A-Z0-9]/g, '_');
 function decodePoly(str){
   const pts = []; let i = 0, lat = 0, lon = 0;

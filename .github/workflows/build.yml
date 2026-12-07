@@ -158,6 +158,25 @@ jobs:
             || { echo "::warning::No South Australia timetables today"; rm -f sa/google_transit.zip; }
           ls -la sa
 
+      - name: Download Transport Canberra (ACT) bus timetables (GTFS)
+        continue-on-error: true
+        env:
+          # free key from Transport Canberra (transport.act.gov.au, Contact us, Information for developers),
+          # saved as the ACT_API_KEY repository secret. Without it Canberra uses OpenStreetMap routes as before.
+          ACT_API_KEY: ${{ secrets.ACT_API_KEY }}
+        run: |
+          mkdir -p act
+          if [ -z "$ACT_API_KEY" ]; then echo "::notice::No ACT_API_KEY secret: Canberra keeps OpenStreetMap routes"; exit 0; fi
+          u=https://transport.api.act.gov.au/gtfs/data/gtfs/v2/gtfs.zip
+          for scheme in "" "Bearer " "apikey "; do       # the key is sent as Transport Canberra's guide says; try the usual forms
+            code=$(curl -sSL --retry 3 --retry-all-errors --retry-delay 20 -H "Authorization: ${scheme}${ACT_API_KEY}" -o act/google_transit.zip -w "%{http_code}" "$u")
+            echo "ACT download (Authorization: ${scheme}key): HTTP $code"
+            [ "$code" = 200 ] && unzip -tq act/google_transit.zip > /dev/null 2>&1 && break
+            rm -f act/google_transit.zip
+          done
+          [ -f act/google_transit.zip ] || echo "::warning::No Canberra timetables today (check the ACT_API_KEY secret)"
+          ls -la act
+
       - name: Build per-route files
         run: |
           mkdir -p site
@@ -181,6 +200,10 @@ jobs:
             python3 scripts/build_gtfs.py sa site/data sa/google_transit.zip || echo "::warning::South Australia routes not built"
           else echo "::warning::No South Australia timetables today"; fi
           rm -rf sa
+          if [ -f act/google_transit.zip ]; then
+            python3 scripts/build_gtfs.py act site/data act/google_transit.zip || echo "::warning::Canberra routes not built"
+          fi
+          rm -rf act
           cp index.html sw.js site/
           touch site/.nojekyll
 

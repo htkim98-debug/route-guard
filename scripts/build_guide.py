@@ -21,8 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 6                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
-                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one
+CACHE_V = 7                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 7: long gaps in country timetables filled in
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -217,10 +217,15 @@ def match_piece(piece, radius=30):
     shape, last = [], None
     for k, p in enumerate(piece):
         if last is None or k == len(piece) - 1 or dist(last, p) >= 3:
+            if last is not None:     # country timetables have points kilometres apart: the matcher gives up past
+                n = int(dist(last, p) // 150)      # 2 km between points, so fill in a point every 150 m or so
+                for j in range(1, n + 1):
+                    t = j / (n + 1)
+                    shape.append({"lat": round(last[0] + t * (p[0] - last[0]), 6), "lon": round(last[1] + t * (p[1] - last[1]), 6)})
             shape.append({"lat": round(p[0], 6), "lon": round(p[1], 6)}); last = p
     req = {"shape": shape, "costing": "bus", "shape_match": "map_snap",
            "costing_options": {"bus": {"height": 3.5, "width": 2.55}},
-           "trace_options": {"search_radius": radius}, "directions_options": {"units": "kilometers", "language": "en-US"}}
+           "trace_options": {"search_radius": radius, "breakage_distance": 4000}, "directions_options": {"units": "kilometers", "language": "en-US"}}
     r = ACTOR.trace_route(json.dumps(req))
     j = json.loads(r) if isinstance(r, str) else r
     legs = (j.get("trip") or {}).get("legs") or []

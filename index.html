@@ -1141,11 +1141,17 @@ function splitRoute(pts, cum){
 async function matchPiece(pts){
   const shape = []; let last = null;
   pts.forEach((p, k) => {
-    if (!last || k === pts.length - 1 || dist(last[0], last[1], p[0], p[1]) >= 3) { shape.push({lat: +p[0].toFixed(6), lon: +p[1].toFixed(6)}); last = p; }
+    if (!last || k === pts.length - 1 || dist(last[0], last[1], p[0], p[1]) >= 3) {
+      if (last) {          // country timetables have points kilometres apart: fill in one about every 150 m
+        const n = Math.floor(dist(last[0], last[1], p[0], p[1]) / 150);
+        for (let j = 1; j <= n; j++) { const t = j / (n + 1); shape.push({lat: +(last[0] + t * (p[0] - last[0])).toFixed(6), lon: +(last[1] + t * (p[1] - last[1])).toFixed(6)}); }
+      }
+      shape.push({lat: +p[0].toFixed(6), lon: +p[1].toFixed(6)}); last = p;
+    }
   });
   const size = BUS_SIZE[settings.busType] || BUS_SIZE.single;
   const req = {shape, costing: 'bus', shape_match: 'map_snap', costing_options: {bus: size},
-    trace_options: {search_radius: 30}, directions_options: {units: 'kilometers', language: 'en-US'}};
+    trace_options: {search_radius: 30, breakage_distance: 4000}, directions_options: {units: 'kilometers', language: 'en-US'}};
   const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
   try {
     const res = await fetch(MATCH_URL, {method: 'POST', body: JSON.stringify(req), signal: ctl.signal});
@@ -1163,7 +1169,7 @@ async function matchPiece(pts){
 async function roadGuide(route){
   const key = 'rg.road.' + route.id + '.' + route.pts.length;
   const cached = store.get(key, null);
-  if (cached && cached.v === 3) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
+  if (cached && cached.v === 4) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
   const cum = routeCum(route), cuts = splitRoute(route.pts, cum), tas = turnarounds(route.pts, cum);
   const tipAt = t => lineAt(route.pts, cum, t.s);
   const tryMatch = async (piece, from) => {
@@ -1220,7 +1226,7 @@ async function roadGuide(route){
   const man2 = addTurnarounds(mergeTangles(man.slice().sort((a, b) => a.s - b.s), pts6, c6), tasRoad, c6[c6.length-1]);
   man.length = 0; man2.forEach(m => man.push(m));
   if (!netFail) {                                         // keep it unless a piece failed only for lack of internet
-    const val = JSON.stringify({v: 3, part: failed > 0, pts: pts6, man});
+    const val = JSON.stringify({v: 4, part: failed > 0, pts: pts6, man});
     try { localStorage.setItem(key, val); }
     catch (e) {                                          // phone storage full: drop older routes, try once more
       try { Object.keys(localStorage).filter(k => k.startsWith('rg.road.')).forEach(k => localStorage.removeItem(k)); localStorage.setItem(key, val); } catch (e2) {}

@@ -12,7 +12,7 @@ Usage:
   python3 scripts/build_guide.py tiles  <region.osm.pbf> <valhalla_dir>
   python3 scripts/build_guide.py guide  <data_dir> <valhalla_dir> <cache.json> <report_dir>
 """
-import bisect, glob, hashlib, json, math, multiprocessing as mp, os, subprocess, sys, time
+import bisect, glob, re, hashlib, json, math, multiprocessing as mp, os, subprocess, sys, time
 
 CHUNK_M = 8000            # match long routes in pieces of about this length
 DIFF_M = 35               # road map further than this from the timetable line ...
@@ -21,8 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 4                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
-                           # 4: "turn around" where the route goes to the end of a road and back
+CACHE_V = 5                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -281,6 +281,11 @@ def guide_route(item):
                 text = (m.get("instruction") or "").rstrip().rstrip(".")
                 if not text: continue
                 dr = "r" if m["type"] in RIGHT else "l" if m["type"] in LEFT else "u" if m["type"] in (12, 13) else "s"
+                # "Bear left/right" where the route hardly bends (the road just changes its name, e.g. onto
+                # the T-way at Westmead) is said as "go straight": the bus doesn't turn there. Forks
+                # ("keep left/right") are left as they are.
+                if m["type"] in (9, 16) and max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40))) < 20:
+                    text = re.sub(r"^Bear (left|right)", "Go straight", text); dr = "s"
                 pm.append((s, rc[bi], m["type"], [round(sg), dr, text[0].lower() + text[1:]]))
             # A U-turn where the timetable line runs on (no turn-back of its own) is the matcher slipping
             # into a side street and back out (e.g. 635 at Chapel Close, Cherrybrook). Drop the U-turn and
@@ -370,6 +375,9 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     keep = {k: cache[k] for k in where if k in cache}       # drop shapes no longer in the timetables
     sp = [c.get("spurs", 0) for c in keep.values()]
     print(f"side-street detours removed: {sum(sp)} in {sum(1 for x in sp if x)} route shapes")
+    n_ta = sum(1 for c in keep.values() for m in c["man"] if m[2] == "turn around and come back")
+    n_st = sum(1 for c in keep.values() for m in c["man"] if m[2].startswith("go straight"))
+    print(f"turn-arounds added: {n_ta}; slight bends said as \"go straight\": {n_st}")
     tmp = cache_path + ".tmp"
     with open(tmp, "w") as f: json.dump(keep, f, separators=(",", ":"))
     os.replace(tmp, cache_path)

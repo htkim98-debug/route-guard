@@ -19,6 +19,10 @@ STATES = {
     "vic": {"source": "Transport Victoria", "prefix": "ptv",
             "cities": [("melbourne", -37.8136, 144.9631, 60), ("geelong", -38.1499, 144.3617, 30),
                        ("ballarat", -37.5622, 143.8503, 25), ("bendigo", -36.7570, 144.2794, 25)]},
+    "qld": {"source": "Translink", "prefix": "tl",
+            "cities": [("brisbane", -27.4698, 153.0251, 60), ("goldcoast", -28.0167, 153.4000, 35),
+                       ("sunshinecoast", -26.6500, 153.0667, 40), ("toowoomba", -27.5606, 151.9539, 25),
+                       ("cairns", -16.9186, 145.7781, 40), ("townsville", -19.2590, 146.8169, 35)]},
 }
 CITIES = []
 MIN_SHARE = 0.02   # keep regular variants that run at least 2% of the bus number's trips in that city
@@ -53,22 +57,26 @@ def main(state, out_dir, zip_paths):
     st = STATES[state]; CITIES[:] = st["cities"]
     trips = collections.Counter(); heads = collections.defaultdict(collections.Counter); rdesc = {}
     routes, ends, shape_zip = {}, {}, {}
-    zips = [zipfile.ZipFile(p) for p in zip_paths]
-    for z in zips:
-        read_feed(z, routes, trips, heads, rdesc, ends, shape_zip)
+    for i, p in enumerate(zip_paths):
+        read_feed(zipfile.ZipFile(p), "" if i == 0 else f"{i}.", routes, trips, heads, rdesc, ends, shape_zip)
     build(state, st, out_dir, routes, trips, heads, rdesc, ends, shape_zip)
 
-def read_feed(z, routes, trips, heads, rdesc, ends, shape_zip):
-    """Several feeds (Victoria: metropolitan and regional buses) are read into one set of tables.
-    Route and shape ids are unique across a state's feeds."""
+def is_bus(r):
+    t = (r.get("route_type") or "3").strip()
+    return t == "3" or (t.isdigit() and 700 <= int(t) < 800)
+
+def read_feed(z, ns, routes, trips, heads, rdesc, ends, shape_zip):
+    """Several feeds (Victoria: Melbourne and regional buses; Queensland: one per region) are read
+    into one set of tables. Ids of the second and later feeds get a prefix (ns), as they may repeat.
+    Only buses are kept (Queensland's main feed also has trains, ferries and trams)."""
     for r in rows(z, "routes.txt"):
-        routes[r["route_id"]] = r
+        if is_bus(r): routes[ns + r["route_id"]] = r
 
     # count trips per (route_id, direction, shape) and remember the most common headsign
     for t in rows(z, "trips.txt"):
-        if not t.get("shape_id") or t["route_id"] not in routes:
+        if not t.get("shape_id") or ns + t["route_id"] not in routes:
             continue
-        k = (t["route_id"], t["direction_id"], t["shape_id"])
+        k = (ns + t["route_id"], t.get("direction_id") or "0", ns + t["shape_id"])
         trips[k] += 1
         heads[k][(t.get("trip_headsign") or "").strip()] += 1
         if t.get("route_direction"):
@@ -77,9 +85,10 @@ def read_feed(z, routes, trips, heads, rdesc, ends, shape_zip):
     # pass 1 over shapes: first and last point of every shape, to place it in a city
     for r in rows(z, "shapes.txt"):
         p = (float(r["shape_pt_lat"]), float(r["shape_pt_lon"]))
-        e = ends.get(r["shape_id"])
+        sid = ns + r["shape_id"]
+        e = ends.get(sid)
         if e is None:
-            ends[r["shape_id"]] = [p, p]; shape_zip[r["shape_id"]] = z
+            ends[sid] = [p, p]; shape_zip[sid] = (z, ns)
         else:
             e[1] = p
 
@@ -109,10 +118,10 @@ def build(state, st, out_dir, routes, trips, heads, rdesc, ends, shape_zip):
     want = {v[3] for keep in chosen.values() for v in keep}
 
     shapes = collections.defaultdict(list)
-    for z in {shape_zip[s] for s in want if s in shape_zip}:
+    for z, ns in {shape_zip[s] for s in want if s in shape_zip}:
       for r in rows(z, "shapes.txt"):
-        if r["shape_id"] in want:
-            shapes[r["shape_id"]].append((int(r["shape_pt_sequence"]), float(r["shape_pt_lat"]), float(r["shape_pt_lon"])))
+        if ns + r["shape_id"] in want:
+            shapes[ns + r["shape_id"]].append((int(r["shape_pt_sequence"]), float(r["shape_pt_lat"]), float(r["shape_pt_lon"])))
     for s in shapes.values():
         s.sort()
 

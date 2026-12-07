@@ -330,7 +330,10 @@ const CITIES = [
   ['QLD','brisbane','Brisbane',-27.4698,153.0251], ['QLD','goldcoast','Gold Coast',-28.0167,153.4000],
   ['QLD','sunshinecoast','Sunshine Coast',-26.6500,153.0667], ['QLD','toowoomba','Toowoomba',-27.5606,151.9539],
   ['QLD','cairns','Cairns',-16.9186,145.7781], ['QLD','townsville','Townsville',-19.2590,146.8169],
-  ['SA','adelaide','Adelaide',-34.9285,138.6007],
+  ['SA','adelaide','Adelaide',-34.9285,138.6007], ['SA','murraybridge','Murray Bridge',-35.1197,139.2734],
+  ['SA','victorharbor','Victor Harbor',-35.5523,138.6216], ['SA','mountgambier','Mount Gambier',-37.8284,140.7807],
+  ['SA','whyalla','Whyalla',-33.0327,137.5648], ['SA','portaugusta','Port Augusta',-32.4936,137.7743],
+  ['SA','portpirie','Port Pirie',-33.1858,138.0169], ['SA','portlincoln','Port Lincoln',-34.7212,135.8580],
   ['WA','perth','Perth',-31.9505,115.8605], ['WA','mandurah','Mandurah',-32.5269,115.7217],
   ['WA','bunbury','Bunbury',-33.3271,115.6414], ['WA','busselton','Busselton',-33.6528,115.3455],
   ['WA','albany','Albany',-35.0228,117.8814], ['WA','geraldton','Geraldton',-28.7774,114.6148],
@@ -498,8 +501,9 @@ function buildRoutes(elements, bus){
 const OFFICIAL = {sydney:'nsw', newcastle:'nsw', centralcoast:'nsw', wollongong:'nsw',
   melbourne:'vic', geelong:'vic', ballarat:'vic', bendigo:'vic',
   brisbane:'qld', goldcoast:'qld', sunshinecoast:'qld', toowoomba:'qld', cairns:'qld', townsville:'qld',
-  perth:'wa', mandurah:'wa', bunbury:'wa', busselton:'wa', albany:'wa', geraldton:'wa', kalgoorlie:'wa'};
-const OFFICIAL_NAME = {nsw:'Transport for NSW', vic:'Transport Victoria', qld:'Translink', wa:'Transperth / TransRegional'};
+  perth:'wa', mandurah:'wa', bunbury:'wa', busselton:'wa', albany:'wa', geraldton:'wa', kalgoorlie:'wa',
+  adelaide:'sa', murraybridge:'sa', victorharbor:'sa', mountgambier:'sa', whyalla:'sa', portaugusta:'sa', portpirie:'sa', portlincoln:'sa'};
+const OFFICIAL_NAME = {nsw:'Transport for NSW', vic:'Transport Victoria', qld:'Translink', wa:'Transperth / TransRegional', sa:'Adelaide Metro'};
 const safeBus = b => b.replace(/[^A-Z0-9]/g, '_');
 function decodePoly(str){
   const pts = []; let i = 0, lat = 0, lon = 0;

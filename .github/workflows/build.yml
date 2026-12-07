@@ -149,6 +149,15 @@ jobs:
           ls -la wa
           for f in routes trips shapes; do unzip -p wa/google_transit.zip $f.txt | head -2 | cat -A; done || true
 
+      - name: Download Adelaide Metro (South Australia) bus timetables (GTFS)
+        continue-on-error: true
+        run: |
+          mkdir -p sa
+          curl -fsSL --retry 4 --retry-all-errors --retry-delay 20 -o sa/google_transit.zip \
+            https://gtfs.adelaidemetro.com.au/v1/static/latest/google_transit.zip \
+            || { echo "::warning::No South Australia timetables today"; rm -f sa/google_transit.zip; }
+          ls -la sa
+
       - name: Build per-route files
         run: |
           mkdir -p site
@@ -168,6 +177,10 @@ jobs:
             python3 scripts/build_gtfs.py wa site/data wa/google_transit.zip || echo "::warning::Western Australia routes not built"
           else echo "::warning::No Western Australia timetables today"; fi
           rm -rf wa
+          if [ -f sa/google_transit.zip ]; then
+            python3 scripts/build_gtfs.py sa site/data sa/google_transit.zip || echo "::warning::South Australia routes not built"
+          else echo "::warning::No South Australia timetables today"; fi
+          rm -rf sa
           cp index.html sw.js site/
           touch site/.nojekyll
 
@@ -190,7 +203,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: valhalla
-          key: valhalla-au-v4-${{ steps.when.outputs.week }}
+          key: valhalla-au-v5-${{ steps.when.outputs.week }}
 
       - name: Build the road map from OpenStreetMap
         if: steps.roadmap.outputs.cache-hit != 'true' && steps.engine.outcome == 'success'
@@ -201,7 +214,9 @@ jobs:
             && ok=1 && for r in nsw:150.1,-35.1,152.5,-32.2 vic:143.3,-38.8,146.1,-36.4 seq:151.6,-28.5,153.7,-26.1 \
                         cns:145.4,-17.4,146.0,-16.5 tsv:146.4,-19.6,147.1,-19.0 \
                         per:115.4,-32.8,116.3,-31.3 swa:115.0,-33.8,115.9,-33.0 alb:117.6,-35.2,118.1,-34.8 \
-                        ger:114.4,-29.0,114.9,-28.5 kal:121.2,-31.0,121.7,-30.5; do \
+                        ger:114.4,-29.0,114.9,-28.5 kal:121.2,-31.0,121.7,-30.5 \
+                        adl:138.3,-35.7,139.4,-34.4 sgf:137.4,-33.3,138.1,-32.4 mtg:140.6,-37.95,140.95,-37.7 \
+                        pli:135.75,-34.8,135.95,-34.65; do \
                  osmium extract -b ${r#*:} -s smart -o part-${r%%:*}.osm.pbf australia.osm.pbf || ok=0; done \
             && [ $ok = 1 ] \
             && rm australia.osm.pbf \

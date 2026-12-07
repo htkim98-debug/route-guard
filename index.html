@@ -491,9 +491,10 @@ function buildRoutes(elements, bus){
       from: t.from || '', pts: chainWays(ways)};
   }).filter(r => r.pts.length > 1);
 }
-/* ---------- Official timetable data (built daily from Transport for NSW GTFS, see scripts/build_nsw.py) ---------- */
-const OFFICIAL = {sydney:'nsw', newcastle:'nsw', centralcoast:'nsw', wollongong:'nsw'};
-const OFFICIAL_NAME = {nsw:'Transport for NSW'};
+/* ---------- Official timetable data (built daily from each state's GTFS, see scripts/build_gtfs.py) ---------- */
+const OFFICIAL = {sydney:'nsw', newcastle:'nsw', centralcoast:'nsw', wollongong:'nsw',
+  melbourne:'vic', geelong:'vic', ballarat:'vic', bendigo:'vic'};
+const OFFICIAL_NAME = {nsw:'Transport for NSW', vic:'Transport Victoria'};
 const safeBus = b => b.replace(/[^A-Z0-9]/g, '_');
 function decodePoly(str){
   const pts = []; let i = 0, lat = 0, lon = 0;
@@ -534,6 +535,7 @@ async function findRoute(mode){
     setMsg(`Loading route ${bus} for ${city.name}…`, true); $('btnStart').disabled = true; $('btnSim').disabled = true;
     try {
       osm = official ? await fetchOfficial(bus) : buildRoutes(await fetchOsm(bus), bus);
+      if (official && !osm.length) osm = buildRoutes(await fetchOsm(bus), bus);   // not in the timetables (yet): OpenStreetMap
       if (osm.length) store.set(key, {t: Date.now(), routes: osm});
     }
     catch (e) {
@@ -544,7 +546,7 @@ async function findRoute(mode){
   }
   const all = osm.concat(cityRoutes().filter(r => r.bus === bus));
   if (!all.length) { setMsg(note || `No bus ${bus} found in ${city.name}${official ? ' timetables' : ''}. Check the number, or add the route under Routes.`); return; }
-  $('attr').textContent = official ? `Route data: ${OFFICIAL_NAME[official]} timetables (CC BY 4.0)` : 'Route data © OpenStreetMap contributors';
+  $('attr').textContent = official && osm.some(r => r.src === 'official') ? `Route data: ${OFFICIAL_NAME[official]} timetables (CC BY 4.0)` : 'Route data © OpenStreetMap contributors';
   store.set('rg.lastBus', bus); setMsg(note, true); found = all;
   $('dirTitle').textContent = `Bus ${bus}`;
   $('dirHint').textContent = mode === 'sim' ? 'Choose a direction to simulate.' : 'Choose your direction of travel.';

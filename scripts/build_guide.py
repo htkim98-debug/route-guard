@@ -9,7 +9,7 @@ far apart (bus lanes, new roads, map errors): the places where guidance or off-r
 go wrong.
 
 Usage:
-  python3 scripts/build_guide.py tiles  <region.osm.pbf> <valhalla_dir>
+  python3 scripts/build_guide.py tiles  <valhalla_dir> <region.osm.pbf> [more.osm.pbf ...]
   python3 scripts/build_guide.py guide  <data_dir> <valhalla_dir> <cache.json> <report_dir>
 """
 import bisect, glob, re, hashlib, json, math, multiprocessing as mp, os, subprocess, sys, time
@@ -335,11 +335,11 @@ def write_config(vdir):
     with open(path, "w") as f: json.dump(cfg, f, indent=1)
     return path
 
-def cmd_tiles(pbf, vdir):
+def cmd_tiles(vdir, pbfs):
     cfg = write_config(vdir)
-    if subprocess.run(["valhalla_build_admins", "-c", cfg, pbf]).returncode:     # only for country rules
+    if subprocess.run(["valhalla_build_admins", "-c", cfg, *pbfs]).returncode:     # only for country rules
         print("::warning::valhalla_build_admins failed; building the road map without it")
-    subprocess.run(["valhalla_build_tiles", "-c", cfg, pbf], check=True)
+    subprocess.run(["valhalla_build_tiles", "-c", cfg, *pbfs], check=True)
     n = sum(len(f) for _, _, f in os.walk(os.path.join(vdir, "tiles")))
     print(f"road map ready: {n} tiles")
 
@@ -349,7 +349,7 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
         with open(cache_path) as f: cache = json.load(f)
     except (OSError, ValueError):
         cache = {}
-    files = sorted(f for f in glob.glob(os.path.join(data_dir, "nsw", "*", "*.json")) if not f.endswith("index.json"))
+    files = sorted(f for f in glob.glob(os.path.join(data_dir, "*", "*", "*.json")) if not f.endswith("index.json"))
     work, where = {}, {}
     for fn in files:
         with open(fn) as f: d = json.load(f)
@@ -452,6 +452,6 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     print(json.dumps(summary))
 
 if __name__ == "__main__":
-    if len(sys.argv) == 4 and sys.argv[1] == "tiles": cmd_tiles(sys.argv[2], sys.argv[3])
+    if len(sys.argv) >= 4 and sys.argv[1] == "tiles": cmd_tiles(sys.argv[2], sys.argv[3:])
     elif len(sys.argv) == 6 and sys.argv[1] == "guide": cmd_guide(*sys.argv[2:])
     else: sys.exit(__doc__)

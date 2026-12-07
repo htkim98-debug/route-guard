@@ -120,10 +120,23 @@ jobs:
             -o buses.zip https://api.transport.nsw.gov.au/v1/gtfs/schedule/buses
           ls -la buses.zip
 
+      - name: Download Transport Victoria bus timetables (GTFS)
+        continue-on-error: true
+        run: |
+          # one zip with a folder per mode: 4 = Melbourne buses, 6 = regional town buses
+          curl -fsSL --retry 4 --retry-all-errors --retry-delay 20 -o vic-all.zip https://data.ptv.vic.gov.au/downloads/gtfs.zip
+          unzip -o -q vic-all.zip 4/google_transit.zip 6/google_transit.zip -d vic
+          rm vic-all.zip; ls -la vic/*/
+
       - name: Build per-route files
         run: |
           mkdir -p site
-          python3 scripts/build_nsw.py buses.zip site/data
+          python3 scripts/build_gtfs.py nsw site/data buses.zip
+          if [ -f vic/4/google_transit.zip ]; then
+            python3 scripts/build_gtfs.py vic site/data vic/4/google_transit.zip vic/6/google_transit.zip \
+              || echo "::warning::Victoria routes not built"
+          else echo "::warning::No Victoria timetables today"; fi
+          rm -rf vic
           cp index.html sw.js site/
           touch site/.nojekyll
 
@@ -146,7 +159,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: valhalla
-          key: valhalla-nsw-v1-${{ steps.when.outputs.week }}
+          key: valhalla-au-v2-${{ steps.when.outputs.week }}
 
       - name: Build the road map from OpenStreetMap
         if: steps.roadmap.outputs.cache-hit != 'true' && steps.engine.outcome == 'success'
@@ -155,10 +168,12 @@ jobs:
           sudo apt-get install -y -qq osmium-tool > /dev/null
           curl -fsSL --retry 6 --retry-all-errors --retry-delay 30 -o australia.osm.pbf https://download.geofabrik.de/australia-oceania/australia-latest.osm.pbf \
             && osmium extract -b 150.1,-35.1,152.5,-32.2 -s smart -o nsw.osm.pbf australia.osm.pbf \
+            && osmium extract -b 143.3,-38.8,146.1,-36.4 -s smart -o vic.osm.pbf australia.osm.pbf \
             && rm australia.osm.pbf \
-            && python3 scripts/build_guide.py tiles nsw.osm.pbf valhalla
+            && osmium merge nsw.osm.pbf vic.osm.pbf -o regions.osm.pbf && rm nsw.osm.pbf vic.osm.pbf \
+            && python3 scripts/build_guide.py tiles valhalla regions.osm.pbf
           if [ $? -ne 0 ]; then echo "::warning::Road map not built; turns will be worked out on the phone"; rm -rf valhalla; fi
-          rm -f australia.osm.pbf nsw.osm.pbf
+          rm -f australia.osm.pbf nsw.osm.pbf vic.osm.pbf regions.osm.pbf
           du -sh valhalla 2>/dev/null || true
 
       - name: Restore turn guidance worked out this week (redone in full with each new road map)

@@ -1,18 +1,26 @@
 #!/usr/bin/env python3
-"""Build per-route JSON files from the Transport for NSW bus GTFS feed.
+"""Build per-route JSON files from a state's bus GTFS feed (Transport for NSW, Transport Victoria, ...).
 
-Usage: python3 scripts/build_nsw.py buses.zip site/data
+Usage: python3 scripts/build_gtfs.py <state> site/data feed.zip [feed2.zip ...]
 
-Writes  site/data/nsw/<city>/<BUS>.json  (one file per bus number per city)
-and     site/data/nsw/<city>/index.json  (list of bus numbers in that city).
+Writes  site/data/<state>/<city>/<BUS>.json  (one file per bus number per city)
+and     site/data/<state>/<city>/index.json  (list of bus numbers in that city).
 Each route file lists the directions/variants of that bus number with the
 shape encoded as a Google polyline (precision 5, about 1 m).
 """
 import csv, io, json, math, os, re, sys, zipfile, collections, datetime
 
-# NSW cities offered in the app: (id, lat, lon, max distance in km from centre)
-CITIES = [("sydney", -33.8688, 151.2093, 75), ("newcastle", -32.9283, 151.7817, 55),
-          ("centralcoast", -33.4269, 151.3417, 40), ("wollongong", -34.4278, 150.8931, 45)]
+# Per state: who publishes the timetables, the prefix of route ids, and the cities offered in the app:
+# (id, lat, lon, max distance in km from centre). A shape belongs to the nearest city within reach.
+STATES = {
+    "nsw": {"source": "Transport for NSW", "prefix": "tfnsw",
+            "cities": [("sydney", -33.8688, 151.2093, 75), ("newcastle", -32.9283, 151.7817, 55),
+                       ("centralcoast", -33.4269, 151.3417, 40), ("wollongong", -34.4278, 150.8931, 45)]},
+    "vic": {"source": "Transport Victoria", "prefix": "ptv",
+            "cities": [("melbourne", -37.8136, 144.9631, 60), ("geelong", -38.1499, 144.3617, 30),
+                       ("ballarat", -37.5622, 143.8503, 25), ("bendigo", -36.7570, 144.2794, 25)]},
+}
+CITIES = []
 MIN_SHARE = 0.02   # keep regular variants that run at least 2% of the bus number's trips in that city
 MAX_VARIANTS = 8
 MAX_SCHOOL = 30    # school routes are always kept (they run only a few trips a day)
@@ -41,32 +49,41 @@ def rows(z, name):
     with z.open(name) as f:
         yield from csv.DictReader(io.TextIOWrapper(f, encoding="utf-8-sig"))
 
-def main(zip_path, out_dir):
-    z = zipfile.ZipFile(zip_path)
-    routes = {r["route_id"]: r for r in rows(z, "routes.txt")}
+def main(state, out_dir, zip_paths):
+    st = STATES[state]; CITIES[:] = st["cities"]
+    trips = collections.Counter(); heads = collections.defaultdict(collections.Counter); rdesc = {}
+    routes, ends, shape_zip = {}, {}, {}
+    zips = [zipfile.ZipFile(p) for p in zip_paths]
+    for z in zips:
+        read_feed(z, routes, trips, heads, rdesc, ends, shape_zip)
+    build(state, st, out_dir, routes, trips, heads, rdesc, ends, shape_zip)
+
+def read_feed(z, routes, trips, heads, rdesc, ends, shape_zip):
+    """Several feeds (Victoria: metropolitan and regional buses) are read into one set of tables.
+    Route and shape ids are unique across a state's feeds."""
+    for r in rows(z, "routes.txt"):
+        routes[r["route_id"]] = r
 
     # count trips per (route_id, direction, shape) and remember the most common headsign
-    trips = collections.Counter()
-    heads = collections.defaultdict(collections.Counter)
-    rdesc = {}
     for t in rows(z, "trips.txt"):
-        if not t["shape_id"]:
+        if not t.get("shape_id") or t["route_id"] not in routes:
             continue
         k = (t["route_id"], t["direction_id"], t["shape_id"])
         trips[k] += 1
-        heads[k][t["trip_headsign"].strip()] += 1
+        heads[k][(t.get("trip_headsign") or "").strip()] += 1
         if t.get("route_direction"):
             rdesc[k] = t["route_direction"].strip()
 
     # pass 1 over shapes: first and last point of every shape, to place it in a city
-    ends = {}
     for r in rows(z, "shapes.txt"):
         p = (float(r["shape_pt_lat"]), float(r["shape_pt_lon"]))
         e = ends.get(r["shape_id"])
         if e is None:
-            ends[r["shape_id"]] = [p, p]
+            ends[r["shape_id"]] = [p, p]; shape_zip[r["shape_id"]] = z
         else:
             e[1] = p
+
+def build(state, st, out_dir, routes, trips, heads, rdesc, ends, shape_zip):
     def city_of(sid):
         e = ends.get(sid)
         if not e:
@@ -92,7 +109,8 @@ def main(zip_path, out_dir):
     want = {v[3] for keep in chosen.values() for v in keep}
 
     shapes = collections.defaultdict(list)
-    for r in rows(z, "shapes.txt"):
+    for z in {shape_zip[s] for s in want if s in shape_zip}:
+      for r in rows(z, "shapes.txt"):
         if r["shape_id"] in want:
             shapes[r["shape_id"]].append((int(r["shape_pt_sequence"]), float(r["shape_pt_lat"]), float(r["shape_pt_lon"])))
     for s in shapes.values():
@@ -112,7 +130,7 @@ def main(zip_path, out_dir):
             length = sum(km(*pts[i], *pts[i + 1]) for i in range(len(pts) - 1))
             r = routes[rid]
             per_city[city_id][bus].append({
-                "id": f"tfnsw-{sid}", "dir": d,
+                "id": f"{st['prefix']}-{sid}", "dir": d,
                 "headsign": heads[(rid, d, sid)].most_common(1)[0][0] or r["route_long_name"],
                 "desc": rdesc.get((rid, d, sid)) or r["route_long_name"],
                 "main": main_dirs[(rid, d)] == sid, "trips": n,
@@ -121,13 +139,13 @@ def main(zip_path, out_dir):
 
     total_files = 0
     for city, buses in per_city.items():
-        cdir = os.path.join(out_dir, "nsw", city)
+        cdir = os.path.join(out_dir, state, city)
         os.makedirs(cdir, exist_ok=True)
         index = []
         for bus, variants in buses.items():
             variants.sort(key=lambda v: (v["school"], v["desc"], v["dir"], not v["main"], -v["trips"]))
             with open(os.path.join(cdir, safe(bus) + ".json"), "w") as f:
-                json.dump({"bus": bus, "city": city, "source": "Transport for NSW", "updated": updated,
+                json.dump({"bus": bus, "city": city, "source": st["source"], "updated": updated,
                            "directions": variants}, f, separators=(",", ":"))
             index.append(bus)
             total_files += 1
@@ -137,4 +155,5 @@ def main(zip_path, out_dir):
     print(f"wrote {total_files} route files")
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    if len(sys.argv) < 4 or sys.argv[1] not in STATES: sys.exit(__doc__)
+    main(sys.argv[1], sys.argv[2], sys.argv[3:])

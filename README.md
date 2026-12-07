@@ -9,9 +9,10 @@ When the bus is more than 20 m from the route, the phone beeps, vibrates 5 times
 ## How it works
 
 - `index.html` is the whole app (a web page; open it in Chrome on Android).
-- NSW cities (Sydney, Newcastle, Central Coast, Wollongong) use official Transport for NSW timetable data.
-  A GitHub Action downloads the bus GTFS feed every day, `scripts/build_nsw.py` turns it into one small
-  file per bus number (`data/nsw/<city>/<bus>.json`), and the app plus data are published to GitHub Pages.
+- NSW cities (Sydney, Newcastle, Central Coast, Wollongong) use official Transport for NSW timetable data,
+  Victorian cities (Melbourne, Geelong, Ballarat, Bendigo) official Transport Victoria data.
+  A GitHub Action downloads the bus GTFS feeds every day, `scripts/build_gtfs.py` turns them into one small
+  file per bus number (`data/<state>/<city>/<bus>.json`), and the app plus data are published to GitHub Pages.
 - Other cities use bus routes from OpenStreetMap (Overpass API) until their official feeds are added.
 
 ## Setup

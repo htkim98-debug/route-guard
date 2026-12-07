@@ -226,77 +226,87 @@ def guide_route(item):
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
     tas = turnarounds(pts)
-    # cut the route at each turn-around too: the road map can't follow a line that turns back on itself
-    for c, _ in tas:
+    def match_all(cuts):
+        man, miss, issues = [], [], []; spurs = 0
+        for c in range(len(cuts) - 1):
+            a, b = cuts[c], cuts[c + 1]
+            piece = pts[a:b + 1]; s0 = cum[a]
+            line = Line(piece); want = line.cum[-1]
+            try:
+                for radius in (30, 75):          # wider search when the line is off the road (bus lanes, new roads)
+                    try:
+                        rp, raw = match_piece(piece, radius)
+                        if rid in DUMP:
+                            print("DUMP " + json.dumps({"rid": rid, "c": c, "radius": radius, "rp": encode(rp), "raw": [
+                                {k: m.get(k) for k in ("type", "instruction", "b", "e", "roundabout_exit_count", "street_names")}
+                                for m in raw]}), flush=True)
+                        rc = cum_dist(rp)
+                        if abs(rc[-1] - want) > max(300, want * 0.1):
+                            raise ValueError(f"poor match ({round(rc[-1])} m vs {round(want)} m)")
+                        break
+                    except Exception:          # noqa: BLE001
+                        if radius == 75: raise
+            except Exception as e:      # noqa: BLE001 - any failure: this stretch keeps route-shape guidance
+                msg = str(e).splitlines()[0][:160] if str(e) else type(e).__name__
+                miss.append([round(s0), round(cum[b])])
+                issues.append({"kind": "no_match", "km": round(s0 / 1000, 1), "to_km": round(cum[b] / 1000, 1),
+                               "lat": round(piece[0][0], 5), "lon": round(piece[0][1], 5), "detail": msg})
+                continue
+            # where the road map runs far from the timetable line (sampled about every 20 m)
+            run_start = run_max = None; prev_s = 0.0; lastc = -1e9
+            for i, p in enumerate(rp):
+                if rc[i] - lastc < 20 and i != len(rp) - 1: continue
+                lastc = rc[i]
+                d, s = line.locate(p, prev_s - 200, prev_s + 800)
+                prev_s = max(prev_s, s) if d < DIFF_M * 3 else prev_s
+                if d > DIFF_M:
+                    if run_start is None: run_start, run_max, run_at = rc[i], d, p
+                    if d > run_max: run_max, run_at = d, p
+                elif run_start is not None:
+                    if rc[i] - run_start >= DIFF_LEN:
+                        issues.append({"kind": "differs", "km": round((s0 + s) / 1000, 1), "lat": round(run_at[0], 5),
+                                       "lon": round(run_at[1], 5), "detail": f"road map up to {round(run_max)} m from the route line for {round(rc[i] - run_start)} m"})
+                    run_start = None
+            # turns, placed along the timetable line
+            where_s = track(line, rp, rc); pm = []
+            for m in raw:
+                if m["type"] not in ROAD_TYPES: continue
+                bi = min(m["b"], len(rp) - 1)
+                s = where_s[bi]; sg = s0 + s
+                if sg < 15 or sg > total - 15: continue
+                if m["type"] == 26:
+                    net = roundabout_turn(rp, rc, bi, min(m["e"], len(rp) - 1))
+                    text, dr = roundabout_text(net, m.get("roundabout_exit_count"))
+                    pm.append((s, rc[bi], m["type"], [round(sg), dr, text])); continue
+                text = (m.get("instruction") or "").rstrip().rstrip(".")
+                if not text: continue
+                dr = "r" if m["type"] in RIGHT else "l" if m["type"] in LEFT else "u" if m["type"] in (12, 13) else "s"
+                pm.append((s, rc[bi], m["type"], [round(sg), dr, text[0].lower() + text[1:]]))
+            # A U-turn where the timetable line runs on (no turn-back of its own) is the matcher slipping
+            # into a side street and back out (e.g. 635 at Chapel Close, Cherrybrook). Drop the U-turn and
+            # the other turns of that detour: they sit at the same place along the line.
+            drop = set()
+            for k, (su, ru, ty, _) in enumerate(pm):
+                if ty not in (12, 13) or abs(line.turn_at(su)) >= 100: continue
+                spurs += 1
+                for j, (sj, rj, _, _) in enumerate(pm):
+                    if abs(sj - su) <= 25 and abs(rj - ru) <= 250: drop.add(j)
+            man += [x[3] for j, x in enumerate(pm) if j not in drop]
+        man.sort(key=lambda x: x[0])
+        return man, miss, issues, spurs
+
+    man, miss, issues, spurs = match_all(cuts)
+    # Where the road map has no turn at a turn-around (it can't follow a line that goes up a road and
+    # back down it), match again with the route cut there. Turn-arounds at a roundabout are left as
+    # they are ("go all the way around").
+    need = [(c, L) for c, L in tas if not any(m[1] == "u" and abs(m[0] - c) <= L + 40 for m in man)]
+    more = []
+    for c, _ in need:
         i = min(range(len(cum)), key=lambda k: abs(cum[k] - c))
-        if all(abs(cum[i] - cum[j]) >= 150 for j in cuts): cuts.append(i)
-    cuts.sort()
-    man, miss, issues = [], [], []; spurs = 0
-    for c in range(len(cuts) - 1):
-        a, b = cuts[c], cuts[c + 1]
-        piece = pts[a:b + 1]; s0 = cum[a]
-        line = Line(piece); want = line.cum[-1]
-        try:
-            for radius in (30, 75):          # wider search when the line is off the road (bus lanes, new roads)
-                try:
-                    rp, raw = match_piece(piece, radius)
-                    if rid in DUMP:
-                        print("DUMP " + json.dumps({"rid": rid, "c": c, "radius": radius, "rp": encode(rp), "raw": [
-                            {k: m.get(k) for k in ("type", "instruction", "b", "e", "roundabout_exit_count", "street_names")}
-                            for m in raw]}), flush=True)
-                    rc = cum_dist(rp)
-                    if abs(rc[-1] - want) > max(300, want * 0.1):
-                        raise ValueError(f"poor match ({round(rc[-1])} m vs {round(want)} m)")
-                    break
-                except Exception:          # noqa: BLE001
-                    if radius == 75: raise
-        except Exception as e:      # noqa: BLE001 - any failure: this stretch keeps route-shape guidance
-            msg = str(e).splitlines()[0][:160] if str(e) else type(e).__name__
-            miss.append([round(s0), round(cum[b])])
-            issues.append({"kind": "no_match", "km": round(s0 / 1000, 1), "to_km": round(cum[b] / 1000, 1),
-                           "lat": round(piece[0][0], 5), "lon": round(piece[0][1], 5), "detail": msg})
-            continue
-        # where the road map runs far from the timetable line (sampled about every 20 m)
-        run_start = run_max = None; prev_s = 0.0; lastc = -1e9
-        for i, p in enumerate(rp):
-            if rc[i] - lastc < 20 and i != len(rp) - 1: continue
-            lastc = rc[i]
-            d, s = line.locate(p, prev_s - 200, prev_s + 800)
-            prev_s = max(prev_s, s) if d < DIFF_M * 3 else prev_s
-            if d > DIFF_M:
-                if run_start is None: run_start, run_max, run_at = rc[i], d, p
-                if d > run_max: run_max, run_at = d, p
-            elif run_start is not None:
-                if rc[i] - run_start >= DIFF_LEN:
-                    issues.append({"kind": "differs", "km": round((s0 + s) / 1000, 1), "lat": round(run_at[0], 5),
-                                   "lon": round(run_at[1], 5), "detail": f"road map up to {round(run_max)} m from the route line for {round(rc[i] - run_start)} m"})
-                run_start = None
-        # turns, placed along the timetable line
-        where_s = track(line, rp, rc); pm = []
-        for m in raw:
-            if m["type"] not in ROAD_TYPES: continue
-            bi = min(m["b"], len(rp) - 1)
-            s = where_s[bi]; sg = s0 + s
-            if sg < 15 or sg > total - 15: continue
-            if m["type"] == 26:
-                net = roundabout_turn(rp, rc, bi, min(m["e"], len(rp) - 1))
-                text, dr = roundabout_text(net, m.get("roundabout_exit_count"))
-                pm.append((s, rc[bi], m["type"], [round(sg), dr, text])); continue
-            text = (m.get("instruction") or "").rstrip().rstrip(".")
-            if not text: continue
-            dr = "r" if m["type"] in RIGHT else "l" if m["type"] in LEFT else "u" if m["type"] in (12, 13) else "s"
-            pm.append((s, rc[bi], m["type"], [round(sg), dr, text[0].lower() + text[1:]]))
-        # A U-turn where the timetable line runs on (no turn-back of its own) is the matcher slipping
-        # into a side street and back out (e.g. 635 at Chapel Close, Cherrybrook). Drop the U-turn and
-        # the other turns of that detour: they sit at the same place along the line.
-        drop = set()
-        for k, (su, ru, ty, _) in enumerate(pm):
-            if ty not in (12, 13) or abs(line.turn_at(su)) >= 100: continue
-            spurs += 1
-            for j, (sj, rj, _, _) in enumerate(pm):
-                if abs(sj - su) <= 25 and abs(rj - ru) <= 250: drop.add(j)
-        man += [x[3] for j, x in enumerate(pm) if j not in drop]
-    man.sort(key=lambda x: x[0])
+        if all(abs(cum[i] - cum[j]) >= 150 for j in cuts + more): more.append(i)
+    if more:
+        cuts = sorted(cuts + more)
+        man, miss, issues, spurs = match_all(cuts)
     # "turn around" at each turn-around, unless the road map already has one there (a roundabout gone
     # all the way around, a U-turn); turns inside the part driven twice (into a turning circle and out)
     # are replaced by it

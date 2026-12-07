@@ -21,8 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 7                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
-                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 7: long gaps in country timetables filled in
+CACHE_V = 8                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -213,11 +213,11 @@ def init_worker(cfg):
     from valhalla import Actor
     ACTOR = Actor(cfg)
 
-def match_piece(piece, radius=30):
+def match_piece(piece, radius=30, fill=False):
     shape, last = [], None
     for k, p in enumerate(piece):
         if last is None or k == len(piece) - 1 or dist(last, p) >= 3:
-            if last is not None:     # country timetables have points kilometres apart: the matcher gives up past
+            if last is not None and fill:  # country timetables have points kilometres apart: the matcher gives up past
                 n = int(dist(last, p) // 150)      # 2 km between points, so fill in a point every 150 m or so
                 for j in range(1, n + 1):
                     t = j / (n + 1)
@@ -225,7 +225,7 @@ def match_piece(piece, radius=30):
             shape.append({"lat": round(p[0], 6), "lon": round(p[1], 6)}); last = p
     req = {"shape": shape, "costing": "bus", "shape_match": "map_snap",
            "costing_options": {"bus": {"height": 3.5, "width": 2.55}},
-           "trace_options": {"search_radius": radius, "breakage_distance": 4000}, "directions_options": {"units": "kilometers", "language": "en-US"}}
+           "trace_options": {"search_radius": radius, **({"breakage_distance": 4000} if fill else {})}, "directions_options": {"units": "kilometers", "language": "en-US"}}
     r = ACTOR.trace_route(json.dumps(req))
     j = json.loads(r) if isinstance(r, str) else r
     legs = (j.get("trip") or {}).get("legs") or []
@@ -265,9 +265,13 @@ def guide_route(item):
             piece = pts[a:b + 1]; s0 = cum[a]
             line = Line(piece); want = line.cum[-1]
             try:
-                for radius in (30, 75):          # wider search when the line is off the road (bus lanes, new roads)
+                # wider search when the line is off the road (bus lanes, new roads); then, where the timetable
+                # has points far apart (country roads), with points filled in between
+                gap = any(dist(piece[i - 1], piece[i]) > 1000 for i in range(1, len(piece)))
+                tries = [(30, False), (75, False)] + ([(30, True), (75, True)] if gap else [])
+                for radius, fill in tries:
                     try:
-                        rp, raw = match_piece(piece, radius)
+                        rp, raw = match_piece(piece, radius, fill)
                         if rid in DUMP:
                             print("DUMP " + json.dumps({"rid": rid, "c": c, "radius": radius, "rp": encode(rp), "raw": [
                                 {k: m.get(k) for k in ("type", "instruction", "b", "e", "roundabout_exit_count", "street_names")}
@@ -277,7 +281,7 @@ def guide_route(item):
                             raise ValueError(f"poor match ({round(rc[-1])} m vs {round(want)} m)")
                         break
                     except Exception:          # noqa: BLE001
-                        if radius == 75: raise
+                        if (radius, fill) == tries[-1]: raise
             except Exception as e:      # noqa: BLE001 - any failure: this stretch keeps route-shape guidance
                 msg = str(e).splitlines()[0][:160] if str(e) else type(e).__name__
                 miss.append([round(s0), round(cum[b])])

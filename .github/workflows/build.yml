@@ -149,7 +149,8 @@ jobs:
           else echo "::warning::No Victoria timetables today"; fi
           rm -rf vic
           if ls qld/*.zip > /dev/null 2>&1; then
-            python3 scripts/build_gtfs.py qld site/data $(ls qld/SEQ.zip qld/TWB.zip qld/CNS.zip qld/TSV.zip 2>/dev/null) \
+            feeds=(); for r in SEQ TWB CNS TSV; do [ -f qld/$r.zip ] && feeds+=(qld/$r.zip); done   # main feed first
+            python3 scripts/build_gtfs.py qld site/data "${feeds[@]}" \
               || echo "::warning::Queensland routes not built"
           else echo "::warning::No Queensland timetables today"; fi
           rm -rf qld

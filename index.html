@@ -1081,6 +1081,31 @@ function addTurnarounds(man, tas, total){
   }
   return man.sort((a, b) => a.s - b.s);
 }
+/* Three or more turns within a few metres of each other (a junction of divided roads, or the
+   road map wiggling around a roundabout) can't be said in time and mostly aren't real turns for the
+   bus: say them as one, from the way the route enters to the way it leaves. */
+function mergeTangles(man, pts, cum){
+  const out = [];
+  for (let i = 0; i < man.length; ) {
+    let j = i;
+    while (j + 1 < man.length && man[j+1].s - man[j].s <= 25) j++;
+    const g = man.slice(i, j + 1); i = j + 1;
+    if (g.length < 3 || g.some(m => (m.dir === 'uturn' && m.kind !== 'roundabout') || m.type !== 'road')) { out.push(...g); continue; }
+    const a = g[0].s, b = g[g.length-1].s;
+    const p1 = lineAt(pts, cum, a - 40), p2 = lineAt(pts, cum, a - 10), p3 = lineAt(pts, cum, b + 10), p4 = lineAt(pts, cum, b + 40);
+    const net = ((bearing(p3[0],p3[1],p4[0],p4[1]) - bearing(p1[0],p1[1],p2[0],p2[1]) + 540) % 360) - 180;
+    let name = '';
+    for (let k = g.length - 1; k >= 0 && !name; k--) { const mm = /(?:onto|to stay on|to take) (.+)$/.exec(g[k].text); if (mm) name = mm[1]; }
+    const onto = name ? ` onto ${name}` : '';
+    let r;
+    if (g.some(m => m.kind === 'roundabout')) r = Object.assign(roundaboutText(net, null), {kind: 'roundabout'});
+    else if (Math.abs(net) < 30) r = {text: 'go straight' + onto, dir: 'straight'};
+    else if (Math.abs(net) < 150) r = {text: `turn ${net > 0 ? 'right' : 'left'}${onto}`, dir: net > 0 ? 'right' : 'left'};
+    else r = {text: 'make a U-turn' + onto, dir: 'uturn'};
+    out.push(Object.assign({s: a, type: 'road', at: g[0].at}, r));
+  }
+  return out;
+}
 /* Long routes are matched in pieces of about 8 km, split on straight stretches, so a long trip
    (motorways, tunnels) still gets road-map guidance. A piece that can't be matched keeps the route
    shape guidance for that stretch only. */
@@ -1130,7 +1155,7 @@ async function matchPiece(pts){
 async function roadGuide(route){
   const key = 'rg.road.' + route.id + '.' + route.pts.length;
   const cached = store.get(key, null);
-  if (cached && cached.v === 2) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
+  if (cached && cached.v === 3) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
   const cum = routeCum(route), cuts = splitRoute(route.pts, cum), tas = turnarounds(route.pts, cum);
   const tipAt = t => lineAt(route.pts, cum, t.s);
   const tryMatch = async (piece, from) => {
@@ -1184,10 +1209,10 @@ async function roadGuide(route){
   if (!ok) return null;
   const pts6 = pts.map(p => [+p[0].toFixed(6), +p[1].toFixed(6)]), c6 = cumDist(pts6);
   const tasRoad = tas.map(t => { const q = tipAt(t), w = locateOn(pts6, c6, q[0], q[1]); return w.d <= 30 ? {s: w.s, L: t.L} : null; }).filter(Boolean);
-  const man2 = addTurnarounds(man.slice().sort((a, b) => a.s - b.s), tasRoad, c6[c6.length-1]);
+  const man2 = addTurnarounds(mergeTangles(man.slice().sort((a, b) => a.s - b.s), pts6, c6), tasRoad, c6[c6.length-1]);
   man.length = 0; man2.forEach(m => man.push(m));
   if (!netFail) {                                         // keep it unless a piece failed only for lack of internet
-    const val = JSON.stringify({v: 2, part: failed > 0, pts: pts6, man});
+    const val = JSON.stringify({v: 3, part: failed > 0, pts: pts6, man});
     try { localStorage.setItem(key, val); }
     catch (e) {                                          // phone storage full: drop older routes, try once more
       try { Object.keys(localStorage).filter(k => k.startsWith('rg.road.')).forEach(k => localStorage.removeItem(k)); localStorage.setItem(key, val); } catch (e2) {}
@@ -2028,7 +2053,7 @@ $('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
 })();
 
 saveRoutes(); show(city ? 'home' : 'city');
-window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, loadTrips, tripText, routes: () => routes, trip: () => trip };
+window.__rg = { nearest, onFix, S, start, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, loadTrips, tripText, routes: () => routes, trip: () => trip };
 })();
 </script>
 </body>

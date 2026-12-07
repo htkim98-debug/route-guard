@@ -58,7 +58,10 @@ def main(state, out_dir, zip_paths):
     trips = collections.Counter(); heads = collections.defaultdict(collections.Counter); rdesc = {}
     routes, ends, shape_zip = {}, {}, {}
     for i, p in enumerate(zip_paths):
-        read_feed(zipfile.ZipFile(p), "" if i == 0 else f"{i}.", routes, trips, heads, rdesc, ends, shape_zip)
+        # the main feed's ids as they are; others by the feed's name (CNS_GTFS.zip -> "CNS.", 6/google_transit.zip -> "6.")
+        stem = os.path.splitext(os.path.basename(p))[0]
+        label = os.path.basename(os.path.dirname(os.path.abspath(p))) if stem == "google_transit" else stem.split("_")[0]
+        read_feed(zipfile.ZipFile(p), "" if i == 0 else label + ".", routes, trips, heads, rdesc, ends, shape_zip)
     build(state, st, out_dir, routes, trips, heads, rdesc, ends, shape_zip)
 
 def is_bus(r):

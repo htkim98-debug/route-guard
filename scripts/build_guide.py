@@ -21,8 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 5                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
-                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"
+CACHE_V = 6                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -173,6 +173,33 @@ def roundabout_turn(rp, rc, b, e):
         nets.append(turn(bearing(a1, a2), bearing(b1, b2)))
     return min(nets, key=abs) if nets else 0
 
+def merge_tangles(man, pts):
+    """Three or more turns within a few metres of each other (a junction of divided roads, or the
+    matcher wiggling around a roundabout) can't be said in time and mostly aren't real turns for the
+    bus: say them as one, from the way the route enters to the way it leaves."""
+    line = Line(pts); out, i = [], 0
+    while i < len(man):
+        j = i
+        while j + 1 < len(man) and man[j + 1][0] - man[j][0] <= 25: j += 1
+        g = man[i:j + 1]
+        if len(g) < 3 or any(m[1] == "u" and "roundabout" not in m[2] for m in g) or \
+                any(m[2] == "turn around and come back" for m in g):
+            out += g; i = j + 1; continue
+        a, b = g[0][0], g[-1][0]
+        h1, h2 = bearing(line.at(a - 40), line.at(a - 10)), bearing(line.at(b + 10), line.at(b + 40))
+        net = turn(h1, h2)
+        name = next((mm.group(1) for m in reversed(g) for mm in [re.search(r"(?:onto|to stay on|to take) (.+)$", m[2])] if mm), "")
+        onto = f" onto {name}" if name else ""
+        if any("roundabout" in m[2] for m in g):
+            text, dr = roundabout_text(net, None)
+        elif abs(net) < 30: text, dr = "go straight" + onto, "s"
+        elif abs(net) < 150: text, dr = f"turn {'right' if net > 0 else 'left'}" + onto, "r" if net > 0 else "l"
+        else: text, dr = "make a U-turn" + onto, "u"
+        out.append([a, dr, text]); MERGED[0] += 1
+        i = j + 1
+    return out
+MERGED = [0]
+
 def roundabout_text(net, exit_n):
     a = abs(net); ex = f", {ORDINAL[exit_n - 1]} exit" if exit_n and 0 < exit_n <= len(ORDINAL) else ""
     if a <= 40: return f"at the roundabout, go straight ahead{ex}", "s"
@@ -312,6 +339,7 @@ def guide_route(item):
     if more:
         cuts = sorted(cuts + more)
         man, miss, issues, spurs = match_all(cuts)
+    man = merge_tangles(man, pts)
     # "turn around" at each turn-around, unless the road map already has one there (a roundabout gone
     # all the way around, a U-turn); turns inside the part driven twice (into a turning circle and out)
     # are replaced by it

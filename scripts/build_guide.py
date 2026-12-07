@@ -507,8 +507,11 @@ def cmd_areas(data_dir, out_path):
         for v in d["directions"]:
             for la, lo in decode(v["poly"]):
                 b[0] = min(b[0], lo); b[1] = min(b[1], la); b[2] = max(b[2], lo); b[3] = max(b[3], la)
+    # about 5 km around, rounded out to 0.1 degree so small route changes keep the same boxes (and the
+    # same road map: its cache key is made from these boxes)
     M = 0.05
-    bx = [[b[0] - M, b[1] - M, b[2] + M, b[3] + M] for b in boxes.values()]
+    bx = [[math.floor((b[0] - M) * 10) / 10, math.floor((b[1] - M) * 10) / 10,
+           math.ceil((b[2] + M) * 10) / 10, math.ceil((b[3] + M) * 10) / 10] for b in boxes.values()]
     merged = True                                   # boxes that overlap become one (fewer, faster extracts)
     while merged:
         merged = False
@@ -519,7 +522,8 @@ def cmd_areas(data_dir, out_path):
                     bx[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]; del bx[j]
                     merged = True; break
             if merged: break
-    ext = [{"output": f"part-{k}.osm.pbf", "bbox": [round(x, 3) for x in b]} for k, b in enumerate(bx)]
+    bx.sort()
+    ext = [{"output": f"part-{k}.osm.pbf", "bbox": [round(x, 1) for x in b]} for k, b in enumerate(bx)]
     # osmium's memory grows with the number of extracts done at once (8 at once ran the build machine
     # out of memory): one per pass
     for n, e in enumerate(ext):

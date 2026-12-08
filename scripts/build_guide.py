@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 13.4              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 13.5              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -278,8 +278,7 @@ FORK_APART = 12            # ... and at least this far apart
 FORK_USES = {"road", "ramp", "turn_channel", "bus", "busway", "service_road", None}
 
 FORK_ERR = [0]
-EXIT_USES = {"road", "ramp", "bus", "busway", None}
-EXIT_SKIP_CLASS = {"service_other"}
+EXIT_USES = {"road", "ramp", "bus", "busway", "service_road", None}
 
 def fork_turns(rp, loose=False, debug=False):
     """Forks the road map's directions leave out: where the road splits into two ways that both carry
@@ -319,12 +318,17 @@ def fork_turns(rp, loose=False, debug=False):
         j = k
         while j + 1 < len(edges) and edges[j + 1].get("roundabout"): j += 1
         if j + 1 < len(edges):            # the bus leaves the roundabout on edges[j + 1]
-            n, seen = 0, []
+            n, seen, last_h = 0, [], None
             for e in edges[k:j]:
                 xs = (e.get("end_node") or {}).get("intersecting_edges") or []
                 seen.append([(x.get("begin_heading"), x.get("driveability"), x.get("use"), x.get("road_class")) for x in xs])
-                n += any(x.get("driveability") in ("forward", "both") and x.get("use") in EXIT_USES
-                         and x.get("road_class") not in EXIT_SKIP_CLASS for x in xs)
+                hs = [x["begin_heading"] for x in xs if x.get("driveability") in ("forward", "both")
+                      and x.get("use") in EXIT_USES and "begin_heading" in x]
+                if not hs: continue
+                # one road can meet the roundabout as two ways side by side (its two halves around a
+                # splitter island): leaving the same way, they are one exit (603 at Merriville Road)
+                if last_h is None or all(abs((h - last_h + 540) % 360 - 180) > 45 for h in hs): n += 1
+                last_h = hs[0]
             q = tp[min(edges[j].get("end_shape_index", 0), len(tp) - 1)]
             bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
             rbts.append((bi, n + 1))

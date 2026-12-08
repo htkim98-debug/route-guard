@@ -1994,17 +1994,22 @@ function onFix(lat, lon, acc, speed, heading){
 
   /* Start of the trip: before departing, buses often drive around an interchange or come along the route
      the wrong way to reach the first stand. Alarms start once the bus has moved forward along the route
-     (150 m beyond the furthest-back point seen), or after 1.5 km of driving whatever happens. */
+     (150 m beyond the furthest-back point seen), or after 1.5 km of driving that isn't back along the route. */
   if (!S.armed) {
-    if (S.prevFix) S.moved += dist(S.prevFix[0], S.prevFix[1], lat, lon);
+    const step = S.prevFix ? dist(S.prevFix[0], S.prevFix[1], lat, lon) : 0;
     S.prevFix = [lat, lon];
     const r = S.route || nb.r;
+    let back = false;
     if (nb.d <= thr) {
       const c = routeCum(r), along = c[nb.i] + nb.t * (c[nb.i+1] - c[nb.i]);
-      if (S.armRoute !== r) { S.armRoute = r; S.minAlong = along; }
+      if (S.armRoute !== r) { S.armRoute = r; S.minAlong = along; S.prevAlong = along; }
+      // driving along the route the wrong way (to reach the first stand) is no departure
+      back = S.prevAlong != null && along < S.prevAlong - step * 0.5;
+      S.prevAlong = along;
       S.minAlong = Math.min(S.minAlong, along);
       if (along - S.minAlong >= START_GO) S.armed = true;
     }
+    if (!back) S.moved += step;
     if (S.moved >= START_FREE) S.armed = true;
     if (S.armed) {
       logEvent('gps', 'Bus on its way: off-route alarms on');
@@ -2084,7 +2089,7 @@ function start(bus, sim, cands, chosen){
   say(chosen && chosen.charter ? `Charter to ${chosen.dest}.` : sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
   Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
     finished:false, nearEnd:false, travelled:0, lastOn:null, lastOnRoute:null, detour:null, detourAt:0, detourBusy:false, joined:false, offRoute:false,
-    armed:false, armRoute:null, minAlong:0, moved:0, prevFix:null, startSaid:false,
+    armed:false, armRoute:null, minAlong:0, prevAlong:null, moved:0, prevFix:null, startSaid:false,
     overCount:0, underCount:0, lastAlert:0, prev:null, heading:null});
   $('busTag').textContent = bus; $('sim-tag').hidden = !sim;
   $('dirTag').textContent = S.route ? (S.route.dest ? `Towards ${S.route.dest}` : '') : `Direction: detecting (${cands.length} directions saved)`;

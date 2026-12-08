@@ -933,6 +933,14 @@ function tidyMan(man){
     return !(m.text && BARE_TURN.test(m.text) && n && n.s - m.s < 150 && n.dir === m.dir);
   });
 }
+/* A trip ending at a school (or hospital, uni...) often ends on its own driveway, a road with no name:
+   "turn right" there is said "turn right into Marian College" (2014 at Kenthurst). */
+function intoPlace(man, total, dest){
+  if (!dest || !/\b(college|school|grammar|academy|campus|university|tafe|hospital)\b/i.test(dest)) return man;
+  const m = man.find(m => m.s >= total - 800 && /^turn (left|right)$/i.test(m.text.trim()));
+  if (m) m.text = `${m.text.trim()} into ${dest}`;
+  return man;
+}
 function makeGuide(route){
   if (!route) return null;
   if (route.road) {                                   // charter: turns already come from the road map
@@ -947,7 +955,8 @@ function makeGuide(route){
       findManeuvers(route.pts).forEach(m => { if (miss.some(([a, b]) => m.s >= a && m.s <= b)) man.push(m); });
       man.sort((a, b) => a.s - b.s);
     }
-    const R = {route, src: miss.length ? 'mixed' : 'road', pts: route.pts, cum: routeCum(route), man: tidyMan(man), s: null, endSaid: false};
+    const cum = routeCum(route);
+    const R = {route, src: miss.length ? 'mixed' : 'road', pts: route.pts, cum, man: intoPlace(tidyMan(man), cum[cum.length - 1], route.dest), s: null, endSaid: false};
     showGuideSrc(R); logEvent('guide', 'Turns prepared in advance (no map server needed)'); return R;
   }
   const sc = cumDist(route.pts);
@@ -2172,7 +2181,7 @@ $('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
 })();
 
 saveRoutes(); show(city ? 'home' : 'city');
-window.__rg = { nearest, onFix, S, start, guide, tidyMan, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, jogAt, loadTrips, tripText, routes: () => routes, trip: () => trip };
+window.__rg = { intoPlace, nearest, onFix, S, start, guide, tidyMan, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, jogAt, loadTrips, tripText, routes: () => routes, trip: () => trip };
 })();
 </script>
 </body>

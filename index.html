@@ -1306,8 +1306,11 @@ function progressOn(G, lat, lon, windowed){
     let t = L2 ? ((px-ax)*dx+(py-ay)*dy)/L2 : 0; t = Math.max(0, Math.min(1, t));
     const d = Math.hypot(px-(ax+t*dx), py-(ay+t*dy)), s = G.cum[i] + t*(G.cum[i+1]-G.cum[i]);
     let c = d;
+    // Searching the whole route (place lost): going back costs 50 m, and jumping far ahead 5 m per 100 m
+    // beyond 600 m. Where the route comes back through the same roundabout later (635 at Shepherds Drive,
+    // Cherrybrook), a GPS jump there must not skip the loop in between and its turns.
     if (s0 != null) c += windowed ? (s < s0 - 10 ? s0 - 10 - s : 0) + Math.abs(s - s0) * 0.05
-                                  : (s < s0 - 150 ? 50 : 0);
+                                  : (s < s0 - 150 ? 50 : 0) + Math.max(0, s - s0 - 600) * 0.05;
     if (c < best.c) best = {d, s, c};
   }
   return best;
@@ -1319,11 +1322,16 @@ function sayGuide(text){
   say(text); return true;
 }
 function showTurn(arrow, text){ $('turn').hidden = false; $('turnArrow').textContent = arrow; $('turnText').textContent = text; }
-function guide(lat, lon, speed){
+function guide(lat, lon, speed, acc){
   const G = S.guide; if (!G || (!settings.guide && !G.route.charter)) { $('turn').hidden = true; return; }
   let p = G.s != null ? progressOn(G, lat, lon, true) : null;
-  if (!p || p.d > settings.thr) p = progressOn(G, lat, lon, false);   // first fix, or lost our place
+  // first fix, or lost our place: search the whole route; not on a poor fix (± over 15 m), which
+  // can sit nearer another part of the route
+  if (!p || (p.d > settings.thr && !(G.s != null && acc > 15))) p = progressOn(G, lat, lon, false);
   if (p.d > settings.thr) return;
+  // Back along the route by more than 100 m (the place had jumped ahead, or the bus went round again):
+  // the turns ahead of the bus are said again
+  if (G.s != null && p.s < G.s - 100) G.man.forEach(m => { if (m.s > p.s + 15) { m.passed = false; m.pre = false; m.fin = false; } });
   G.s = p.s;
   const total = G.cum[G.cum.length-1];
   if (G.s > total - 40) {
@@ -1936,7 +1944,9 @@ function onFix(lat, lon, acc, speed, heading){
     const c = routeCum(nb.r), j = Math.min(nb.i, c.length - 2), sNow = c[j] + (nb.t || 0) * (c[j+1] - c[j]);
     return Math.max(Math.abs(turnAt(nb.r.pts, c, sNow, 25)), Math.abs(turnAt(nb.r.pts, c, sNow, 40))) >= 45 ? thr + 10 : thr;
   })();
-  let over = nb.d > thrHere;
+  // A poor fix (± over 10 m) can put the bus that much further from the line than it is: allow for it
+  // (635 at Cherrybrook, 27 m off at ± 21 m while creeping up to a roundabout)
+  let over = nb.d - Math.max(0, acc - 10) > thrHere;
   const alongRoute = over && nb.d <= PARALLEL_MAX && S.heading != null && speed != null && speed > 4 && (() => {
     const P = nb.r.pts; let a = nb.i, b = nb.i + 1;      // route direction over about 30 m each way
     while (a > 0 && dist(P[a][0], P[a][1], P[nb.i][0], P[nb.i][1]) < 30) a--;
@@ -2016,7 +2026,7 @@ function onFix(lat, lon, acc, speed, heading){
     if (!S.detour) planDetour(lat, lon);
     if (!detourGuide(lat, lon, speed)) { $('detail').textContent = `The route is ${sideOf(lat, lon, nb)}.`; $('turn').hidden = true; }
   }
-  else guide(lat, lon, speed);
+  else guide(lat, lon, speed, acc);
 }
 function setView(v){
   const d = $('drive'); d.classList.remove('off','wait','end');

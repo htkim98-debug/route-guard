@@ -1179,7 +1179,7 @@ function splitRoute(pts, cum){
   cuts.push(pts.length - 1);
   return cuts;
 }
-async function matchPiece(pts, fill){
+async function matchPiece(pts, fill, loose){
   const shape = []; let last = null;
   pts.forEach((p, k) => {
     if (!last || k === pts.length - 1 || dist(last[0], last[1], p[0], p[1]) >= 3) {
@@ -1191,7 +1191,10 @@ async function matchPiece(pts, fill){
     }
   });
   const size = BUS_SIZE[settings.busType] || BUS_SIZE.single;
-  const req = {shape, costing: 'bus', shape_match: 'map_snap', costing_options: {bus: size},
+  // loose: let the bus where the map says it can't go (bus-only links, contraflow bus lanes, "except
+  // buses" turns, often missing from the map); the timetable line says it goes there (as the build does)
+  const co = loose ? Object.assign({}, size, {ignore_access: true, ignore_oneways: true, ignore_restrictions: true, ignore_closures: true}) : size;
+  const req = {shape, costing: 'bus', shape_match: 'map_snap', costing_options: {bus: co},
     trace_options: fill ? {search_radius: 30, breakage_distance: 4000} : {search_radius: 30}, directions_options: {units: 'kilometers', language: 'en-US'}};
   const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
   try {
@@ -1210,7 +1213,7 @@ async function matchPiece(pts, fill){
 async function roadGuide(route){
   const key = 'rg.road.' + route.id + '.' + route.pts.length;
   const cached = store.get(key, null);
-  if (cached && cached.v === 6) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
+  if (cached && cached.v === 7) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
   const cum = routeCum(route), cuts = splitRoute(route.pts, cum), tas = turnarounds(route.pts, cum);
   const tipAt = t => lineAt(route.pts, cum, t.s);
   const tryMatch = async (piece, from) => {
@@ -1218,8 +1221,9 @@ async function roadGuide(route){
     catch (e1) {                                          // busy server or weak signal: one more try
       if (!/fetch|timed out|HTTP (429|5\d\d)|^5\d\d /i.test(e1.message)) {
         // no match: where the timetable has points far apart (country roads), once more with points filled in
-        if (!piece.some((p, i) => i && dist(piece[i-1][0], piece[i-1][1], p[0], p[1]) > 1000)) throw e1;
-        return await matchPiece(piece, true);
+        const gap = piece.some((p, i) => i && dist(piece[i-1][0], piece[i-1][1], p[0], p[1]) > 1000);
+        if (gap) { try { return await matchPiece(piece, true); } catch (e2) {} }
+        return await matchPiece(piece, gap, true);    // roads the map closes to buses that buses use
       }
       logEvent('guide', `Road map km ${(from/1000).toFixed(1)}: ${e1.message}, trying again`);
       await new Promise(r => setTimeout(r, 3000));
@@ -1271,7 +1275,7 @@ async function roadGuide(route){
   const man2 = addTurnarounds(mergeTangles(man.slice().sort((a, b) => a.s - b.s), pts6, c6), tasRoad, c6[c6.length-1]);
   man.length = 0; man2.forEach(m => man.push(m));
   if (!netFail) {                                         // keep it unless a piece failed only for lack of internet
-    const val = JSON.stringify({v: 6, part: failed > 0, pts: pts6, man});
+    const val = JSON.stringify({v: 7, part: failed > 0, pts: pts6, man});
     try { localStorage.setItem(key, val); }
     catch (e) {                                          // phone storage full: drop older routes, try once more
       try { Object.keys(localStorage).filter(k => k.startsWith('rg.road.')).forEach(k => localStorage.removeItem(k)); localStorage.setItem(key, val); } catch (e2) {}

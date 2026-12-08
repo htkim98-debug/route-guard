@@ -21,8 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 10               # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
-                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto
+CACHE_V = 11               # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -244,7 +244,9 @@ def init_worker(cfg):
     from valhalla import Actor
     ACTOR = Actor(cfg)
 
-def match_piece(piece, radius=30, fill=False):
+LOOSE = {"ignore_access": True, "ignore_oneways": True, "ignore_restrictions": True, "ignore_closures": True}
+
+def match_piece(piece, radius=30, fill=False, loose=False):
     shape, last = [], None
     for k, p in enumerate(piece):
         if last is None or k == len(piece) - 1 or dist(last, p) >= 3:
@@ -255,7 +257,7 @@ def match_piece(piece, radius=30, fill=False):
                     shape.append({"lat": round(last[0] + t * (p[0] - last[0]), 6), "lon": round(last[1] + t * (p[1] - last[1]), 6)})
             shape.append({"lat": round(p[0], 6), "lon": round(p[1], 6)}); last = p
     req = {"shape": shape, "costing": "bus", "shape_match": "map_snap",
-           "costing_options": {"bus": {"height": 3.5, "width": 2.55}},
+           "costing_options": {"bus": {"height": 3.5, "width": 2.55, **(LOOSE if loose else {})}},
            "trace_options": {"search_radius": radius, **({"breakage_distance": 4000} if fill else {})}, "directions_options": {"units": "kilometers", "language": "en-US"}}
     r = ACTOR.trace_route(json.dumps(req))
     j = json.loads(r) if isinstance(r, str) else r
@@ -297,12 +299,16 @@ def guide_route(item):
             line = Line(piece); want = line.cum[-1]
             try:
                 # wider search when the line is off the road (bus lanes, new roads); then, where the timetable
-                # has points far apart (country roads), with points filled in between
+                # has points far apart (country roads), with points filled in between; then letting the bus
+                # where the map says it can't go: roads marked no-entry, one-way or no-turn that buses may
+                # use (bus-only links, contraflow bus lanes, "except buses" turns, often not in the map).
+                # The timetable line says the bus goes there; the length check below keeps it to that line.
                 gap = any(dist(piece[i - 1], piece[i]) > 1000 for i in range(1, len(piece)))
-                tries = [(30, False), (75, False)] + ([(30, True), (75, True)] if gap else [])
-                for radius, fill in tries:
+                tries = [(30, False, False), (75, False, False)] + ([(30, True, False), (75, True, False)] if gap else []) + \
+                        [(30, False, True), (75, False, True)] + ([(75, True, True)] if gap else [])
+                for radius, fill, loose in tries:
                     try:
-                        rp, raw = match_piece(piece, radius, fill)
+                        rp, raw = match_piece(piece, radius, fill, loose)
                         if rid in DUMP:
                             print("DUMP " + json.dumps({"rid": rid, "c": c, "radius": radius, "rp": encode(rp), "raw": [
                                 {k: m.get(k) for k in ("type", "instruction", "b", "e", "roundabout_exit_count", "street_names")}
@@ -312,7 +318,7 @@ def guide_route(item):
                             raise ValueError(f"poor match ({round(rc[-1])} m vs {round(want)} m)")
                         break
                     except Exception:          # noqa: BLE001
-                        if (radius, fill) == tries[-1]: raise
+                        if (radius, fill, loose) == tries[-1]: raise
             except Exception as e:      # noqa: BLE001 - any failure: this stretch keeps route-shape guidance
                 msg = str(e).splitlines()[0][:160] if str(e) else type(e).__name__
                 miss.append([round(s0), round(cum[b])])
@@ -390,6 +396,26 @@ def guide_route(item):
     if more:
         cuts = sorted(cuts + more)
         man, miss, issues, spurs = match_all(cuts)
+    # Where a piece still can't be followed, it is mostly one short spot (a bus-only link missing from
+    # the map, a road cut in two): match it again in pieces of about 1 km, then 300 m, so only the
+    # stretch around that spot is left without the road map, not the whole 8 km piece.
+    for step in (1000, 300):
+        if not miss: break
+        more = []
+        for a, b in miss:
+            if b - a < 2 * step: continue
+            ia, ib = bisect.bisect_left(cum, a), bisect.bisect_left(cum, b); last = cum[ia]
+            for i in range(ia + 1, ib):
+                if cum[i] - last >= step and cum[ib] - cum[i] >= step / 2: more.append(i); last = cum[i]
+        if not more: break
+        cuts = sorted(set(cuts + more))
+        man, miss, issues, spurs = match_all(cuts)
+        # neighbouring pieces left without the road map: one stretch
+        merged = []
+        for a, b in miss:
+            if merged and a <= merged[-1][1] + 1: merged[-1][1] = b
+            else: merged.append([a, b])
+        miss = merged
     man = merge_tangles(man, pts)
     # "turn around" at each turn-around, unless the road map already has one there (a roundabout gone
     # all the way around, a U-turn); turns inside the part driven twice (into a turning circle and out)
@@ -400,7 +426,7 @@ def guide_route(item):
         man = [m for m in man if not (c - L - 10 <= m[0] <= c + L + 10 and "roundabout" not in m[2])]
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
-    return rid, {"v": CACHE_V, "ok": len(miss) < len(cuts) - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs,
+    return rid, {"v": CACHE_V, "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs,
                  "sec": round(time.time() - t0, 2)}
 
 
@@ -493,13 +519,29 @@ def cmd_diag(data_dir, vdir, cache_path):
                 if ib - ia < 1: continue
                 items.append((f"{d['city']} {d['bus']} to {v['headsign']} km {a/1000:.1f}-{b/1000:.1f}", pts[ia:ib + 1]))
     print(f"DIAG {len(items)} stretches the road map can't follow")
-    tally = collections.Counter()
+    tally = collections.Counter(); spots = collections.Counter()
     with mp.Pool(max(1, os.cpu_count() or 1), initializer=init_worker, initargs=(cfg,)) as pool:
         for label, want, res, fixes, bad in pool.imap_unordered(diag_piece, items, chunksize=2):
             tally[",".join(fixes) or "none"] += 1
+            for x in bad[:2]: spots[x.split(" ")[0]] += 1
             print(f"DIAG {label} ({want} m) base={res['base']} fixed by: {','.join(fixes) or '-'}" +
                   (f" | fails: {res['all']}" if not fixes else "") + "".join(f"\nDIAGBAD   {b}" for b in bad[:4]), flush=True)
     print("DIAGTALLY " + json.dumps(tally.most_common()))
+    # what OpenStreetMap has around the places most routes break at (roads within 60 m and their tags)
+    import urllib.request, urllib.parse
+    for spot, n in spots.most_common(60):
+        la, lo = spot.split(",")
+        q = f'[out:json][timeout:25];way(around:60,{la},{lo})[highway];out tags;'
+        try:
+            req = urllib.request.Request("https://overpass-api.de/api/interpreter", data=urllib.parse.urlencode({"data": q}).encode(),
+                                         headers={"User-Agent": "route-guard-build"})
+            ways = json.load(urllib.request.urlopen(req, timeout=40))["elements"]
+            keys = ("highway", "name", "access", "motor_vehicle", "vehicle", "bus", "psv", "oneway", "oneway:bus", "maxheight",
+                    "maxwidth", "maxweight", "surface", "construction", "area")
+            desc = " | ".join(",".join(f"{k}={w['tags'][k]}" for k in keys if k in w["tags"]) for w in ways[:6])
+        except Exception as ex:   # noqa: BLE001
+            desc = f"overpass failed: {str(ex)[:60]}"
+        print(f"DIAGOSM {spot} ({n}) {desc}", flush=True); time.sleep(1)
 
 # ---------- commands ----------
 def write_config(vdir):

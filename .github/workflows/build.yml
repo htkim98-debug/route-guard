@@ -334,6 +334,15 @@ jobs:
           cat guide-report/guide-report.md >> "$GITHUB_STEP_SUMMARY"
           head -60 guide-report/guide-report.md
 
+      - name: Check the turn guidance for directions that look wrong
+        if: steps.engine.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 30
+        run: |
+          mkdir -p guide-report
+          python3 scripts/audit_guide.py site/data guide-report/guide-audit.md
+          head -c 60000 guide-report/guide-audit.md >> "$GITHUB_STEP_SUMMARY"
+
       - name: Why the road map can't follow some stretches (diag=1)
         if: github.event.inputs.diag == '1' && steps.engine.outcome == 'success'
         continue-on-error: true

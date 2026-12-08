@@ -1969,7 +1969,8 @@ function onFix(lat, lon, acc, speed, heading){
   if (!S.joined) {
     if (S.underCount >= 1) {
       S.joined = true; setView('on'); vibrate(150);
-      say(S.route && S.route.charter ? 'On route.' : `Bus ${S.bus}. On route.`);
+      // Before departure the alarms wait (see below): say so, so "on route" isn't taken as alarms on
+      say(S.route && S.route.charter ? 'On route.' : S.armed ? `Bus ${S.bus}. On route.` : `Bus ${S.bus}. Route found. Off-route alerts start once you depart.`);
     } else {
       setView('wait'); $('status').textContent = 'NOT ON ROUTE YET';
       $('detail').textContent = `Drive to the route of bus ${S.bus}. Alerts start once you join it.`;
@@ -1992,7 +1993,10 @@ function onFix(lat, lon, acc, speed, heading){
       if (along - S.minAlong >= START_GO) S.armed = true;
     }
     if (S.moved >= START_FREE) S.armed = true;
-    if (S.armed) logEvent('gps', 'Bus on its way: off-route alarms on');
+    if (S.armed) {
+      logEvent('gps', 'Bus on its way: off-route alarms on');
+      if (!(S.route && S.route.charter)) say('Departed. Off-route alerts on.');
+    }
     else if (over) {
       if (!S.startSaid) { S.startSaid = true; logEvent('gps', `${Math.round(nb.d)} m from the route before departure: no alarm yet`); }
       S.overCount = 0; $('detail').textContent = 'Not on its way yet. Alerts start once the bus moves along the route.';

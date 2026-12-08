@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 13.3              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 13.4              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -210,6 +210,7 @@ def merge_tangles(man, pts):
         i = j + 1
     return out
 MERGED = [0]
+RBTFIX = [0]
 
 def roundabout_text(net, exit_n, name="", same=False):
     a = abs(net); ex = f", {ORDINAL[exit_n - 1]} exit" if exit_n and 0 < exit_n <= len(ORDINAL) else ""
@@ -277,6 +278,8 @@ FORK_APART = 12            # ... and at least this far apart
 FORK_USES = {"road", "ramp", "turn_channel", "bus", "busway", "service_road", None}
 
 FORK_ERR = [0]
+EXIT_USES = {"road", "ramp", "bus", "busway", None}
+EXIT_SKIP_CLASS = {"service_other"}
 
 def fork_turns(rp, loose=False, debug=False):
     """Forks the road map's directions leave out: where the road splits into two ways that both carry
@@ -303,10 +306,30 @@ def fork_turns(rp, loose=False, debug=False):
         j = json.loads(j) if isinstance(j, str) else j
     except Exception as ex:    # noqa: BLE001 - no fork turns rather than no guidance
         if debug or FORK_ERR[0] < 3: FORK_ERR[0] += 1; print(f"fork check failed: {str(ex)[:200]}", flush=True)
-        return []
+        return [], []
     edges = j.get("edges") or []
     tp = decode(j["shape"], 1e6) if j.get("shape") else []
-    if len(edges) < 2 or not tp: return []
+    if len(edges) < 2 or not tp: return [], []
+    # roundabout exits, counted the way a driver sees them: the roads leaving the roundabout before the
+    # bus's own exit (the road map's own count can take in driveways and service lanes: 603 at Perfection
+    # Avenue and Merriville Road, said "fifth exit" for the third)
+    rbts, k = [], 0
+    while k < len(edges):
+        if not edges[k].get("roundabout"): k += 1; continue
+        j = k
+        while j + 1 < len(edges) and edges[j + 1].get("roundabout"): j += 1
+        if j + 1 < len(edges):            # the bus leaves the roundabout on edges[j + 1]
+            n, seen = 0, []
+            for e in edges[k:j]:
+                xs = (e.get("end_node") or {}).get("intersecting_edges") or []
+                seen.append([(x.get("begin_heading"), x.get("driveability"), x.get("use"), x.get("road_class")) for x in xs])
+                n += any(x.get("driveability") in ("forward", "both") and x.get("use") in EXIT_USES
+                         and x.get("road_class") not in EXIT_SKIP_CLASS for x in xs)
+            q = tp[min(edges[j].get("end_shape_index", 0), len(tp) - 1)]
+            bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
+            rbts.append((bi, n + 1))
+            if debug: print("RBT " + json.dumps({"at": [round(q[0], 5), round(q[1], 5)], "exit": n + 1, "nodes": seen}), flush=True)
+        k = j + 1
     out = []
     ang = lambda a: (a + 540) % 360 - 180
     for k in range(len(edges) - 1):
@@ -343,7 +366,7 @@ def fork_turns(rp, loose=False, debug=False):
             q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
             bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
             out.append((bi, dr, text, round(d_o), round(d_x))); break
-    return out
+    return out, rbts
 
 DUMP = set()             # route shapes whose raw road-map match is printed (SHOW_BUS), to replay the turn logic offline
 
@@ -473,8 +496,22 @@ def guide_route_1(item):
                 for j, (sj, rj, _, _) in enumerate(pm):
                     if abs(sj - su) <= 25 and abs(rj - ru) <= 250: drop.add(j)
             kept = [x for j, x in enumerate(pm) if j not in drop]
+            fk, rbts = fork_turns(rp, loose, rid in DUMP)
+            # roundabout exits counted again from the roads that leave it (see fork_turns)
+            for x in kept:
+                if x[2] != 26: continue
+                mm = re.search(r", (\w+) exit", x[3][2])
+                if not mm or mm.group(1) not in ORDINAL: continue
+                bi0 = next((m["e"] for m in raw if m["type"] == 26 and rc[min(m["b"], len(rp) - 1)] == x[1]), None)
+                if bi0 is None: continue
+                near = [(abs(rc[min(bi, len(rc) - 1)] - rc[min(bi0, len(rc) - 1)]), n) for bi, n in rbts]
+                if not near: continue
+                dd, n = min(near)
+                if dd <= 40 and 0 < n <= len(ORDINAL) and ORDINAL[n - 1] != mm.group(1):
+                    if rid in DUMP: print(f"RBTFIX {rid} {x[3][0]/1000:.2f} km {mm.group(1)} -> {ORDINAL[n - 1]}: {x[3][2]}")
+                    x[3][2] = x[3][2].replace(f", {mm.group(1)} exit", f", {ORDINAL[n - 1]} exit"); RBTFIX[0] += 1
             # forks the directions leave out ("keep left" where the road splits)
-            for bi, dr, text, d_o, d_x in fork_turns(rp, loose, rid in DUMP):
+            for bi, dr, text, d_o, d_x in fk:
                 fs = where_s[bi]; sg = s0 + fs
                 if sg < 15 or sg > total - 15 or any(abs(x[0] - fs) < 40 for x in kept): continue
                 kept.append((fs, rc[bi], 24, [round(sg), dr, text])); forks += 1

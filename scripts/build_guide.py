@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 13.2              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 13.3              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -306,7 +306,6 @@ def fork_turns(rp, loose=False, debug=False):
         return []
     edges = j.get("edges") or []
     tp = decode(j["shape"], 1e6) if j.get("shape") else []
-    if debug: print("FORKDBG " + json.dumps([{k: e.get(k) for k in ("names", "begin_heading", "end_heading", "end_shape_index", "use", "roundabout")} | {"x": [(x.get("begin_heading"), x.get("driveability"), x.get("use")) for x in ((e.get("end_node") or {}).get("intersecting_edges") or [])]} for e in edges if "Excelsior" in str(e.get("names"))]), flush=True)
     if len(edges) < 2 or not tp: return []
     out = []
     ang = lambda a: (a + 540) % 360 - 180
@@ -315,16 +314,25 @@ def fork_turns(rp, loose=False, debug=False):
         if "end_heading" not in e or "begin_heading" not in f or e.get("roundabout") or f.get("roundabout"): continue
         hin, hout = e["end_heading"], f["begin_heading"]
         d_o = ang(hout - hin)
-        if abs(d_o) > FORK_DEG: continue
+        if abs(d_o) > FORK_DEG + 5: continue
         others = [x for x in ((e.get("end_node") or {}).get("intersecting_edges") or [])
                   if x.get("driveability") in ("forward", "both") and x.get("use") in FORK_USES and "begin_heading" in x]
         for x in others:
             d_x = ang(x["begin_heading"] - hin)
-            if abs(d_x) > FORK_DEG or abs(d_x - d_o) < FORK_APART: continue
-            # only where the other way is as straight on as the bus's (or more): the way a driver who
-            # doesn't know the route would carry on. A side road branching off a road that carries on
-            # straight is no fork to say.
-            if abs(d_x) > abs(d_o) + 5: continue
+            if abs(d_x - d_o) < FORK_APART: continue
+            # a Y: the road splits both ways, the bus bearing off one side and the other way bearing off
+            # the other side about as much, with the bus's way keeping the same name (604 off the
+            # Excelsior Avenue roundabout: left branch 38 deg left, the other way 52 deg right)
+            fname = (f.get("names") or [""])[0]
+            y = (d_o * d_x < 0 and 15 <= abs(d_o) <= FORK_DEG + 5 and abs(d_x) <= 60
+                 and abs(abs(d_x) - abs(d_o)) <= 20 and x.get("use") == "road"
+                 and fname and fname in (e.get("names") or []))
+            if not y:
+                if abs(d_x) > FORK_DEG or abs(d_o) > FORK_DEG: continue
+                # only where the other way is as straight on as the bus's (or more): the way a driver who
+                # doesn't know the route would carry on. A side road branching off a road that carries on
+                # straight is no fork to say.
+                if abs(d_x) > abs(d_o) + 5: continue
             # the bus takes the more-left way: keep left; the more-right: keep right
             dr = "l" if d_o < d_x else "r"
             name = (f.get("names") or [""])[0]

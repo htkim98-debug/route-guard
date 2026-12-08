@@ -244,6 +244,7 @@ def init_worker(cfg):
     from valhalla import Actor
     ACTOR = Actor(cfg)
 
+LOOSE_M = 40              # ... and kept within this of the timetable line
 LOOSE = {"ignore_access": True, "ignore_oneways": True, "ignore_restrictions": True, "ignore_closures": True}
 
 def match_piece(piece, radius=30, fill=False, loose=False):
@@ -325,6 +326,15 @@ def guide_route_1(item):
                         rc = cum_dist(rp)
                         if abs(rc[-1] - want) > max(300, want * 0.1):
                             raise ValueError(f"poor match ({round(rc[-1])} m vs {round(want)} m)")
+                        if loose:              # let through where the map says no: only where it stays on the timetable
+                            far, lastc, ps = 0.0, -1e9, 0.0       # line all the way (no wandering off down other roads)
+                            for i, p in enumerate(rp):
+                                if rc[i] - lastc < 20 and i != len(rp) - 1: continue
+                                lastc = rc[i]; d, ps2 = line.locate(p, ps - 200, ps + 800)
+                                if d > LOOSE_M: d = min(d, line.locate(p)[0])     # the whole line, to be sure
+                                if d < 100: ps = max(ps, ps2)
+                                far = max(far, d)
+                            if far > LOOSE_M: raise ValueError(f"poor match (up to {round(far)} m from the route line)")
                         break
                     except Exception:          # noqa: BLE001
                         if (radius, fill, loose) == tries[-1]: raise

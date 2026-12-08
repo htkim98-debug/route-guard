@@ -1205,6 +1205,15 @@ async function matchPiece(pts, fill, loose){
     const R = roadManeuvers(j.trip.legs, pts);
     const want = cumDist(pts).pop(), got = R.cum[R.cum.length-1];
     if (Math.abs(got - want) > Math.max(300, want * 0.1)) throw new Error(`poor match (${Math.round(got)} m vs ${Math.round(want)} m)`);
+    if (loose) {                 // let through where the map says no: only where it stays on the timetable line
+      const pc = cumDist(pts); let lastS = -1e9;
+      R.pts.forEach((p, i) => {
+        if (R.cum[i] - lastS < 20 && i !== R.pts.length - 1) return;
+        lastS = R.cum[i];
+        const d = locateOn(pts, pc, p[0], p[1]).d;
+        if (d > 40) throw new Error(`poor match (up to ${Math.round(d)} m from the route line)`);
+      });
+    }
     return R;
   } catch (e) {
     throw new Error(e.name === 'AbortError' ? 'timed out' : (e.message || 'error'));

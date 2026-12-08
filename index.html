@@ -976,11 +976,28 @@ function headingNear(pts, cum, i, after){             // heading over about 25 m
   if (j === i) return null;
   return after ? bearing(pts[i][0],pts[i][1],pts[j][0],pts[j][1]) : bearing(pts[j][0],pts[j][1],pts[i][0],pts[i][1]);
 }
-function roundaboutText(net, exitN){
+function roundaboutText(net, exitN, name, same){
   const a = Math.abs(net), ex = exitN && ORDINAL[exitN-1] ? `, ${ORDINAL[exitN-1]} exit` : '';
-  if (a <= 40) return {text: `at the roundabout, go straight ahead${ex}`, dir: 'straight'};
-  if (a < 140) return {text: `at the roundabout, turn ${net > 0 ? 'right' : 'left'}${ex}`, dir: net > 0 ? 'right' : 'left'};
-  return {text: `at the roundabout, go all the way around${ex}`, dir: 'uturn'};
+  const onto = name && !(same && (a <= 40 || a >= 140)) ? ` onto ${name}` : '';
+  if (a <= 40) return {text: `at the roundabout, go straight ahead${ex}${onto}`, dir: 'straight'};
+  if (a < 140) return {text: `at the roundabout, turn ${net > 0 ? 'right' : 'left'}${ex}${onto}`, dir: net > 0 ? 'right' : 'left'};
+  return {text: `at the roundabout, go all the way around${ex}${onto}`, dir: 'uturn'};
+}
+/* The road the bus leaves a roundabout onto, and whether it is the road it came in on (then the name
+   is left out going straight on or all the way around). Same as the build (roundabout_exit_name). */
+function roundaboutExitName(raw, k){
+  const m = raw[k], mm = /\bonto (.+?)\.?$/.exec(m.instruction || '');
+  let name = mm ? mm[1] : '';
+  if (!name) { const nx = raw.slice(k + 1, k + 3).find(x => x.type === 27); if (nx && nx.street_names && nx.street_names.length) name = nx.street_names[0]; }
+  if (!name) return {name: '', same: false};
+  let before = [];
+  if (k > 0) {                 // the road before: its names, or "...onto/on Hannah Street" in the step before
+    const p = raw[k-1]; before = (p.street_names || []).slice();
+    const mb = /\b(?:onto|on) (.+?)\.?$/.exec(p.instruction || '');
+    if (mb) before.push(...mb[1].split('/'));
+  }
+  before = before.map(x => x.trim().toLowerCase());
+  return {name, same: name.split('/').some(n => before.includes(n.trim().toLowerCase()))};
 }
 /* Helpers along a line: the point s metres along it, how much it turns there, where a point lies on it. */
 function lineAt(pts, cum, s){
@@ -1056,13 +1073,13 @@ function roadManeuvers(legs, drawn){
     for (const m of leg.maneuvers || []) raw.push(Object.assign({}, m, {b: m.begin_shape_index + off, e: (m.end_shape_index ?? m.begin_shape_index) + off}));
   }
   const cum = cumDist(pts), total = cum[cum.length-1], man = []; let drawnCum = null;
-  for (const m of raw) {
+  for (const [mi, m] of raw.entries()) {
     if (!ROAD_TYPES.has(m.type)) continue;
     const b = Math.min(m.b, pts.length-1), sAt = cum[b];
     if (sAt < 15 || sAt > total - 15) continue;
     if (m.type === 26) {                                 // roundabout: say which way the bus leaves it
       const net = roundaboutTurn(pts, cum, b, Math.min(m.e, pts.length-1));
-      const r = roundaboutText(net, m.roundabout_exit_count);
+      const xn = roundaboutExitName(raw, mi), r = roundaboutText(net, m.roundabout_exit_count, xn.name, xn.same);
       man.push({s: sAt, type: 'road', kind: 'roundabout', dir: r.dir, text: r.text, at: pts[b]});
       continue;
     }
@@ -1130,7 +1147,7 @@ function mergeTangles(man, pts, cum){
     for (let k = g.length - 1; k >= 0 && !name; k--) { const mm = /(?:onto|to stay on|to take) (.+)$/.exec(g[k].text); if (mm) name = mm[1]; }
     const onto = name ? ` onto ${name}` : '';
     let r;
-    if (g.some(m => m.kind === 'roundabout')) r = Object.assign(roundaboutText(net, null), {kind: 'roundabout'});
+    if (g.some(m => m.kind === 'roundabout')) r = Object.assign(roundaboutText(net, null, name), {kind: 'roundabout'});
     else if (Math.abs(net) < 30) r = {text: 'go straight' + onto, dir: 'straight'};
     else if (Math.abs(net) < 150) r = {text: `turn ${net > 0 ? 'right' : 'left'}${onto}`, dir: net > 0 ? 'right' : 'left'};
     else r = {text: 'make a U-turn' + onto, dir: 'uturn'};
@@ -1193,7 +1210,7 @@ async function matchPiece(pts, fill){
 async function roadGuide(route){
   const key = 'rg.road.' + route.id + '.' + route.pts.length;
   const cached = store.get(key, null);
-  if (cached && cached.v === 5) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
+  if (cached && cached.v === 6) return {route, src: cached.part ? 'mixed' : 'road', pts: cached.pts, cum: cumDist(cached.pts), man: tidyMan(cached.man), s: null, endSaid: false};
   const cum = routeCum(route), cuts = splitRoute(route.pts, cum), tas = turnarounds(route.pts, cum);
   const tipAt = t => lineAt(route.pts, cum, t.s);
   const tryMatch = async (piece, from) => {
@@ -1254,7 +1271,7 @@ async function roadGuide(route){
   const man2 = addTurnarounds(mergeTangles(man.slice().sort((a, b) => a.s - b.s), pts6, c6), tasRoad, c6[c6.length-1]);
   man.length = 0; man2.forEach(m => man.push(m));
   if (!netFail) {                                         // keep it unless a piece failed only for lack of internet
-    const val = JSON.stringify({v: 5, part: failed > 0, pts: pts6, man});
+    const val = JSON.stringify({v: 6, part: failed > 0, pts: pts6, man});
     try { localStorage.setItem(key, val); }
     catch (e) {                                          // phone storage full: drop older routes, try once more
       try { Object.keys(localStorage).filter(k => k.startsWith('rg.road.')).forEach(k => localStorage.removeItem(k)); localStorage.setItem(key, val); } catch (e2) {}

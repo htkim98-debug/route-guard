@@ -21,8 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 9                # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
-                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"
+CACHE_V = 10               # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -202,7 +202,7 @@ def merge_tangles(man, pts):
         name = next((mm.group(1) for m in reversed(g) for mm in [re.search(r"(?:onto|to stay on|to take) (.+)$", m[2])] if mm), "")
         onto = f" onto {name}" if name else ""
         if any("roundabout" in m[2] for m in g):
-            text, dr = roundabout_text(net, None)
+            text, dr = roundabout_text(net, None, name)
         elif abs(net) < 30: text, dr = "go straight" + onto, "s"
         elif abs(net) < 150: text, dr = f"turn {'right' if net > 0 else 'left'}" + onto, "r" if net > 0 else "l"
         else: text, dr = "make a U-turn" + onto, "u"
@@ -211,11 +211,31 @@ def merge_tangles(man, pts):
     return out
 MERGED = [0]
 
-def roundabout_text(net, exit_n):
+def roundabout_text(net, exit_n, name="", same=False):
     a = abs(net); ex = f", {ORDINAL[exit_n - 1]} exit" if exit_n and 0 < exit_n <= len(ORDINAL) else ""
-    if a <= 40: return f"at the roundabout, go straight ahead{ex}", "s"
-    if a < 140: return f"at the roundabout, turn {'right' if net > 0 else 'left'}{ex}", "r" if net > 0 else "l"
-    return f"at the roundabout, go all the way around{ex}", "u"
+    onto = f" onto {name}" if name and not (same and (a <= 40 or a >= 140)) else ""
+    if a <= 40: return f"at the roundabout, go straight ahead{ex}{onto}", "s"
+    if a < 140: return f"at the roundabout, turn {'right' if net > 0 else 'left'}{ex}{onto}", "r" if net > 0 else "l"
+    return f"at the roundabout, go all the way around{ex}{onto}", "u"
+
+def roundabout_exit_name(raw, k):
+    """The road the bus leaves a roundabout onto (from "...take the 2nd exit onto Smith Street", or the
+    "exit the roundabout" step after it), and whether it is the road the bus came in on (then the name
+    is left out going straight on or all the way around: it adds nothing there)."""
+    m = raw[k]
+    mm = re.search(r"\bonto (.+?)\.?$", m.get("instruction") or "")
+    name = mm.group(1) if mm else ""
+    if not name:
+        nxt = next((x for x in raw[k + 1:k + 3] if x.get("type") == 27), None)
+        if nxt and nxt.get("street_names"): name = nxt["street_names"][0]
+    if not name: return "", False
+    before = []
+    if k > 0:                    # the road before: its names, or "...onto/on Hannah Street" in the step before
+        p = raw[k - 1]; before = list(p.get("street_names") or [])
+        mb = re.search(r"\b(?:onto|on) (.+?)\.?$", p.get("instruction") or "")
+        if mb: before += mb.group(1).split("/")
+    before = [b.strip().lower() for b in before]
+    return name, any(n.strip().lower() in before for n in name.split("/"))
 
 # ---------- matching ----------
 ACTOR = None
@@ -316,14 +336,14 @@ def guide_route(item):
                     run_start = None
             # turns, placed along the timetable line
             where_s = track(line, rp, rc); pm = []
-            for m in raw:
+            for mi, m in enumerate(raw):
                 if m["type"] not in ROAD_TYPES: continue
                 bi = min(m["b"], len(rp) - 1)
                 s = where_s[bi]; sg = s0 + s
                 if sg < 15 or sg > total - 15: continue
                 if m["type"] == 26:
                     net = roundabout_turn(rp, rc, bi, min(m["e"], len(rp) - 1))
-                    text, dr = roundabout_text(net, m.get("roundabout_exit_count"))
+                    text, dr = roundabout_text(net, m.get("roundabout_exit_count"), *roundabout_exit_name(raw, mi))
                     pm.append((s, rc[bi], m["type"], [round(sg), dr, text])); continue
                 text = (m.get("instruction") or "").rstrip().rstrip(".")
                 if not text: continue

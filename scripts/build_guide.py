@@ -21,8 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 12               # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
-                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there
+CACHE_V = 13               # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -272,6 +272,63 @@ def match_piece(piece, radius=30, fill=False, loose=False):
             raw.append(dict(m, b=m["begin_shape_index"] + off, e=m.get("end_shape_index", m["begin_shape_index"]) + off))
     return pts, raw
 
+FORK_DEG = 40              # a fork: both ways within this of straight on ...
+FORK_APART = 12            # ... and at least this far apart
+FORK_USES = {"road", "ramp", "turn_channel", "bus", "busway", "service_road", None}
+
+def fork_turns(rp, loose=False):
+    """Forks the road map's directions leave out: where the road splits into two ways that both carry
+    on more or less straight, and the bus takes one of them, with no turn said there because both have
+    the same name (604 leaving the Excelsior Avenue roundabout onto the left-hand branch). Returns
+    [(index in rp, "l"/"r", text)]."""
+    shape, last = [], None
+    for k, p in enumerate(rp):
+        if last is None or k == len(rp) - 1 or dist(last, p) >= 2:
+            shape.append({"lat": round(p[0], 6), "lon": round(p[1], 6)}); last = p
+    req = {"shape": shape, "costing": "bus", "shape_match": "map_snap",
+           "costing_options": {"bus": {"height": 3.5, "width": 2.55, **(LOOSE if loose else {})}},
+           "trace_options": {"search_radius": 10},
+           "filters": {"action": "include", "attributes": [
+               "edge.names", "edge.use", "edge.roundabout", "edge.road_class", "edge.begin_heading", "edge.end_heading",
+               "edge.begin_shape_index", "edge.end_shape_index", "edge.length", "node.intersecting_edge.begin_heading",
+               "node.intersecting_edge.driveability", "node.intersecting_edge.use", "node.intersecting_edge.road_class",
+               "shape"]}}
+    try:
+        j = ACTOR.trace_attributes(json.dumps(req)); j = json.loads(j) if isinstance(j, str) else j
+    except Exception:          # noqa: BLE001 - no fork turns rather than no guidance
+        return []
+    edges = j.get("edges") or []
+    tp = decode(j["shape"], 1e6) if j.get("shape") else []
+    if len(edges) < 2 or not tp: return []
+    out = []
+    ang = lambda a: (a + 540) % 360 - 180
+    for k in range(len(edges) - 1):
+        e, f = edges[k], edges[k + 1]
+        if "end_heading" not in e or "begin_heading" not in f or e.get("roundabout") or f.get("roundabout"): continue
+        hin, hout = e["end_heading"], f["begin_heading"]
+        d_o = ang(hout - hin)
+        if abs(d_o) > FORK_DEG: continue
+        others = [x for x in ((e.get("end_node") or {}).get("intersecting_edges") or [])
+                  if x.get("driveability") in ("forward", "both") and x.get("use") in FORK_USES and "begin_heading" in x]
+        for x in others:
+            d_x = ang(x["begin_heading"] - hin)
+            if abs(d_x) > FORK_DEG or abs(d_x - d_o) < FORK_APART: continue
+            # only where the other way is as straight on as the bus's (or more): the way a driver who
+            # doesn't know the route would carry on. A side road branching off a road that carries on
+            # straight is no fork to say.
+            if abs(d_x) > abs(d_o) + 5: continue
+            # the bus takes the more-left way: keep left; the more-right: keep right
+            dr = "l" if d_o < d_x else "r"
+            name = (f.get("names") or [""])[0]
+            stay = name and name in (e.get("names") or [])
+            side = "left" if dr == "l" else "right"
+            text = f"keep {side} to stay on {name}" if stay else f"keep {side} onto {name}" if name else f"keep {side}"
+            # where in rp: the end of edge e, found as the nearest rp point to that shape point
+            q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
+            bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
+            out.append((bi, dr, text, round(d_o), round(d_x))); break
+    return out
+
 DUMP = set()             # route shapes whose raw road-map match is printed (SHOW_BUS), to replay the turn logic offline
 
 def encode(pts, p=1e6):
@@ -302,7 +359,7 @@ def guide_route_1(item):
     cuts = split_route(pts, cum)
     tas = turnarounds(pts)
     def match_all(cuts):
-        man, miss, issues = [], [], []; spurs = 0
+        man, miss, issues = [], [], []; spurs = 0; forks = 0
         for c in range(len(cuts) - 1):
             a, b = cuts[c], cuts[c + 1]
             piece = pts[a:b + 1]; s0 = cum[a]
@@ -399,7 +456,15 @@ def guide_route_1(item):
                 spurs += 1
                 for j, (sj, rj, _, _) in enumerate(pm):
                     if abs(sj - su) <= 25 and abs(rj - ru) <= 250: drop.add(j)
-            man += [x[3] for j, x in enumerate(pm) if j not in drop]
+            kept = [x for j, x in enumerate(pm) if j not in drop]
+            # forks the directions leave out ("keep left" where the road splits)
+            for bi, dr, text, d_o, d_x in fork_turns(rp, loose):
+                fs = where_s[bi]; sg = s0 + fs
+                if sg < 15 or sg > total - 15 or any(abs(x[0] - fs) < 40 for x in kept): continue
+                kept.append((fs, rc[bi], 24, [round(sg), dr, text])); forks += 1
+                if rid in DUMP: print(f"FORK {rid} {sg/1000:.2f} km {text} (bus {d_o}, other way {d_x}) {rp[bi]}")
+            kept.sort(key=lambda x: x[0])
+            man += [x[3] for x in kept]
         man.sort(key=lambda x: x[0])
         return man, miss, issues, spurs
 
@@ -622,6 +687,8 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     n_ta = sum(1 for c in keep.values() for m in c["man"] if m[2] == "turn around and come back")
     n_st = sum(1 for c in keep.values() for m in c["man"] if m[2].startswith("go straight"))
     print(f"turn-arounds added: {n_ta}; slight bends said as \"go straight\": {n_st}")
+    n_keep = sum(1 for c in keep.values() for m in c["man"] if m[2].startswith("keep "))
+    print(f"\"keep left/right\" turns (forks): {n_keep}")
     tmp = cache_path + ".tmp"
     with open(tmp, "w") as f: json.dump(keep, f, separators=(",", ":"))
     os.replace(tmp, cache_path)

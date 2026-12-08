@@ -284,6 +284,15 @@ def encode(pts, p=1e6):
     return "".join(out)
 
 def guide_route(item):
+    """guide_route_1, but a bug in one route shape leaves only that one without road map guidance
+    (it used to stop the guidance of every route)"""
+    try: return guide_route_1(item)
+    except Exception as e:   # noqa: BLE001
+        import traceback; traceback.print_exc()
+        return item[0], {"v": CACHE_V - 0.5, "ok": False, "man": [], "miss": [], "spurs": 0, "sec": 0,
+                         "issues": [{"kind": "no_match", "km": 0, "to_km": 0, "lat": 0, "lon": 0, "detail": f"build error: {str(e)[:100]}"}]}
+
+def guide_route_1(item):
     """Turn list for one route shape: [[s, dir, text], ...] along the timetable line, plus problems."""
     rid, poly = item
     t0 = time.time()
@@ -404,7 +413,7 @@ def guide_route(item):
         more = []
         for a, b in miss:
             if b - a < 2 * step: continue
-            ia, ib = bisect.bisect_left(cum, a), bisect.bisect_left(cum, b); last = cum[ia]
+            ia, ib = min(bisect.bisect_left(cum, a), len(cum) - 1), min(bisect.bisect_left(cum, b), len(cum) - 1); last = cum[ia]
             for i in range(ia + 1, ib):
                 if cum[i] - last >= step and cum[ib] - cum[i] >= step / 2: more.append(i); last = cum[i]
         if not more: break
@@ -533,9 +542,15 @@ def cmd_diag(data_dir, vdir, cache_path):
         la, lo = spot.split(",")
         q = f'[out:json][timeout:25];way(around:60,{la},{lo})[highway];out tags;'
         try:
-            req = urllib.request.Request("https://overpass-api.de/api/interpreter", data=urllib.parse.urlencode({"data": q}).encode(),
-                                         headers={"User-Agent": "route-guard-build"})
-            ways = json.load(urllib.request.urlopen(req, timeout=40))["elements"]
+            ways = None
+            for host in ("https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter",
+                         "https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter"):
+                try:
+                    req = urllib.request.Request(host, data=urllib.parse.urlencode({"data": q}).encode(), headers={"User-Agent": "route-guard-build"})
+                    ways = json.load(urllib.request.urlopen(req, timeout=40))["elements"]; break
+                except Exception:   # noqa: BLE001
+                    time.sleep(5)
+            if ways is None: raise ValueError("no overpass server answered")
             keys = ("highway", "name", "access", "motor_vehicle", "vehicle", "bus", "psv", "oneway", "oneway:bus", "maxheight",
                     "maxwidth", "maxweight", "surface", "construction", "area")
             desc = " | ".join(",".join(f"{k}={w['tags'][k]}" for k in keys if k in w["tags"]) for w in ways[:6])

@@ -161,20 +161,35 @@ jobs:
       - name: Download Transport Canberra (ACT) bus timetables (GTFS)
         continue-on-error: true
         env:
-          # free key from Transport Canberra (transport.act.gov.au, Contact us, Information for developers),
-          # saved as the ACT_API_KEY repository secret. Without it Canberra uses OpenStreetMap routes as before.
+          # Client ID and Client Secret from the Transport Canberra developer portal (Anypoint), saved as the
+          # ACT_CLIENT_ID and ACT_CLIENT_SECRET repository secrets (or one key as ACT_API_KEY).
+          # Without them Canberra uses OpenStreetMap routes as before.
+          ACT_CLIENT_ID: ${{ secrets.ACT_CLIENT_ID }}
+          ACT_CLIENT_SECRET: ${{ secrets.ACT_CLIENT_SECRET }}
           ACT_API_KEY: ${{ secrets.ACT_API_KEY }}
         run: |
           mkdir -p act
-          if [ -z "$ACT_API_KEY" ]; then echo "::notice::No ACT_API_KEY secret: Canberra keeps OpenStreetMap routes"; exit 0; fi
+          if [ -z "$ACT_CLIENT_ID$ACT_API_KEY" ]; then echo "::notice::No ACT key secrets: Canberra keeps OpenStreetMap routes"; exit 0; fi
           u=https://transport.api.act.gov.au/gtfs/data/gtfs/v2/gtfs.zip
-          for scheme in "" "Bearer " "apikey "; do       # the key is sent as Transport Canberra's guide says; try the usual forms
-            code=$(curl -sSL --retry 3 --retry-all-errors --retry-delay 20 -H "Authorization: ${scheme}${ACT_API_KEY}" -o act/google_transit.zip -w "%{http_code}" "$u")
-            echo "ACT download (Authorization: ${scheme}key): HTTP $code"
-            [ "$code" = 200 ] && unzip -tq act/google_transit.zip > /dev/null 2>&1 && break
-            rm -f act/google_transit.zip
-          done
-          [ -f act/google_transit.zip ] || echo "::warning::No Canberra timetables today (check the ACT_API_KEY secret)"
+          get() {  # $1 = how the key is sent (for the log), rest = curl options
+            how=$1; shift
+            code=$(curl -sSL --retry 2 --retry-all-errors --retry-delay 10 "$@" -o act/google_transit.zip -w "%{http_code}" "$u")
+            echo "ACT download ($how): HTTP $code"
+            if [ "$code" = 200 ] && unzip -tq act/google_transit.zip > /dev/null 2>&1; then return 0; fi
+            head -c 300 act/google_transit.zip 2>/dev/null | tr -cd '[:print:]\n'; echo
+            rm -f act/google_transit.zip; return 1
+          }
+          ok=
+          if [ -n "$ACT_CLIENT_ID" ]; then
+            get "basic login" -u "$ACT_CLIENT_ID:$ACT_CLIENT_SECRET" && ok=1
+            [ -n "$ok" ] || { get "client_id headers" -H "client_id: $ACT_CLIENT_ID" -H "client_secret: $ACT_CLIENT_SECRET" && ok=1; }
+          fi
+          if [ -z "$ok" ] && [ -n "$ACT_API_KEY" ]; then
+            for scheme in "" "Bearer " "apikey "; do
+              get "Authorization: ${scheme}key" -H "Authorization: ${scheme}${ACT_API_KEY}" && { ok=1; break; }
+            done
+          fi
+          [ -n "$ok" ] || echo "::warning::No Canberra timetables today (check the ACT key secrets)"
           ls -la act
 
       - name: Download Metro Tasmania bus timetables (GTFS)

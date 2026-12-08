@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 13               # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 13.1              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -276,7 +276,9 @@ FORK_DEG = 40              # a fork: both ways within this of straight on ...
 FORK_APART = 12            # ... and at least this far apart
 FORK_USES = {"road", "ramp", "turn_channel", "bus", "busway", "service_road", None}
 
-def fork_turns(rp, loose=False):
+FORK_ERR = [0]
+
+def fork_turns(rp, loose=False, debug=False):
     """Forks the road map's directions leave out: where the road splits into two ways that both carry
     on more or less straight, and the bus takes one of them, with no turn said there because both have
     the same name (604 leaving the Excelsior Avenue roundabout onto the left-hand branch). Returns
@@ -295,10 +297,12 @@ def fork_turns(rp, loose=False):
                "shape"]}}
     try:
         j = ACTOR.trace_attributes(json.dumps(req)); j = json.loads(j) if isinstance(j, str) else j
-    except Exception:          # noqa: BLE001 - no fork turns rather than no guidance
+    except Exception as ex:    # noqa: BLE001 - no fork turns rather than no guidance
+        if debug or FORK_ERR[0] < 3: FORK_ERR[0] += 1; print(f"fork check failed: {str(ex)[:200]}", flush=True)
         return []
     edges = j.get("edges") or []
     tp = decode(j["shape"], 1e6) if j.get("shape") else []
+    if debug: print("FORKDBG " + json.dumps([{k: e.get(k) for k in ("names", "begin_heading", "end_heading", "end_shape_index", "use", "roundabout")} | {"x": [(x.get("begin_heading"), x.get("driveability"), x.get("use")) for x in ((e.get("end_node") or {}).get("intersecting_edges") or [])]} for e in edges])[:6000], flush=True)
     if len(edges) < 2 or not tp: return []
     out = []
     ang = lambda a: (a + 540) % 360 - 180
@@ -458,7 +462,7 @@ def guide_route_1(item):
                     if abs(sj - su) <= 25 and abs(rj - ru) <= 250: drop.add(j)
             kept = [x for j, x in enumerate(pm) if j not in drop]
             # forks the directions leave out ("keep left" where the road splits)
-            for bi, dr, text, d_o, d_x in fork_turns(rp, loose):
+            for bi, dr, text, d_o, d_x in fork_turns(rp, loose, rid in DUMP):
                 fs = where_s[bi]; sg = s0 + fs
                 if sg < 15 or sg > total - 15 or any(abs(x[0] - fs) < 40 for x in kept): continue
                 kept.append((fs, rc[bi], 24, [round(sg), dr, text])); forks += 1

@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 13.6              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 13.7              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -226,6 +226,14 @@ def tidy_final(man, pts):
         mm = re.match(r"^turn (left|right) (to take .*ramp.*)$", text)
         if mm and max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40))) < 25: text = f"keep {mm.group(1)} {mm.group(2)}"
         m = [s, dr, text]
+        # two pieces of the route matched separately can each put a turn at the place where they meet,
+        # one left and one right (Morayfield 651: "turn right to stay on James Street" and "turn left onto
+        # Beerburrum Road" at the same spot): keep the one the route line agrees with
+        if out and s - out[-1][0] < 10 and {out[-1][1], dr} == {"l", "r"}:
+            net = line.turn_at(s, 40)
+            if abs(net) >= 30:
+                if (net > 0) == (dr == "r"): out[-1] = m
+                TIDIED[0] += 1; continue
         if out and s - out[-1][0] < 25:
             p = out[-1]
             same_way = p[1] == dr or NAMELESS_RE.match(p[2]) and NAMELESS_RE.match(text) and p[2].split()[1] == text.split()[1]
@@ -343,7 +351,7 @@ def fork_turns(rp, loose=False, debug=False):
         j = k
         while j + 1 < len(edges) and edges[j + 1].get("roundabout"): j += 1
         if j + 1 < len(edges):            # the bus leaves the roundabout on edges[j + 1]
-            n, seen, last_h = 0, [], None
+            n, seen, last_h, arms = 0, [], None, []
             for e in edges[k:j]:
                 xs = (e.get("end_node") or {}).get("intersecting_edges") or []
                 seen.append([(x.get("begin_heading"), x.get("driveability"), x.get("use"), x.get("road_class")) for x in xs])
@@ -352,8 +360,15 @@ def fork_turns(rp, loose=False, debug=False):
                 if not hs: continue
                 # one road can meet the roundabout as two ways side by side (its two halves around a
                 # splitter island): leaving the same way, they are one exit (603 at Merriville Road)
-                if last_h is None or all(abs((h - last_h + 540) % 360 - 180) > 45 for h in hs): n += 1
+                if last_h is None or all(abs((h - last_h + 540) % 360 - 180) > 45 for h in hs): n += 1; arms.append(hs[0])
                 last_h = hs[0]
+            # the matched path going right round and past where it came in (Newcastle 1501 at Railway
+            # Street, "seventh exit" for the third): count from the last time round only
+            uniq = []
+            for h in arms:
+                if any(abs((h - u + 540) % 360 - 180) <= 30 for u in uniq): break
+                uniq.append(h)
+            if len(uniq) < len(arms): n = n % len(uniq) if n % len(uniq) else len(uniq)
             q = tp[min(edges[j].get("end_shape_index", 0), len(tp) - 1)]
             bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
             rbts.append((bi, n + 1))

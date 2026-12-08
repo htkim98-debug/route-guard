@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 13.1              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 13.2              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -287,7 +287,7 @@ def fork_turns(rp, loose=False, debug=False):
     for k, p in enumerate(rp):
         if last is None or k == len(rp) - 1 or dist(last, p) >= 2:
             shape.append({"lat": round(p[0], 6), "lon": round(p[1], 6)}); last = p
-    req = {"shape": shape, "costing": "bus", "shape_match": "map_snap",
+    req = {"shape": shape, "costing": "bus", "shape_match": "edge_walk",
            "costing_options": {"bus": {"height": 3.5, "width": 2.55, **(LOOSE if loose else {})}},
            "trace_options": {"search_radius": 10},
            "filters": {"action": "include", "attributes": [
@@ -296,13 +296,17 @@ def fork_turns(rp, loose=False, debug=False):
                "node.intersecting_edge.driveability", "node.intersecting_edge.use", "node.intersecting_edge.road_class",
                "shape"]}}
     try:
-        j = ACTOR.trace_attributes(json.dumps(req)); j = json.loads(j) if isinstance(j, str) else j
+        try: j = ACTOR.trace_attributes(json.dumps(req))       # the matched path itself, edge by edge
+        except Exception:                                      # noqa: BLE001
+            req["shape_match"] = "map_snap"; req["trace_options"] = {"search_radius": 30}
+            j = ACTOR.trace_attributes(json.dumps(req))
+        j = json.loads(j) if isinstance(j, str) else j
     except Exception as ex:    # noqa: BLE001 - no fork turns rather than no guidance
         if debug or FORK_ERR[0] < 3: FORK_ERR[0] += 1; print(f"fork check failed: {str(ex)[:200]}", flush=True)
         return []
     edges = j.get("edges") or []
     tp = decode(j["shape"], 1e6) if j.get("shape") else []
-    if debug: print("FORKDBG " + json.dumps([{k: e.get(k) for k in ("names", "begin_heading", "end_heading", "end_shape_index", "use", "roundabout")} | {"x": [(x.get("begin_heading"), x.get("driveability"), x.get("use")) for x in ((e.get("end_node") or {}).get("intersecting_edges") or [])]} for e in edges])[:6000], flush=True)
+    if debug: print("FORKDBG " + json.dumps([{k: e.get(k) for k in ("names", "begin_heading", "end_heading", "end_shape_index", "use", "roundabout")} | {"x": [(x.get("begin_heading"), x.get("driveability"), x.get("use")) for x in ((e.get("end_node") or {}).get("intersecting_edges") or [])]} for e in edges if "Excelsior" in str(e.get("names"))]), flush=True)
     if len(edges) < 2 or not tp: return []
     out = []
     ang = lambda a: (a + 540) % 360 - 180

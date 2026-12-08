@@ -2010,6 +2010,7 @@ function onFix(lat, lon, acc, speed, heading){
       if (along - S.minAlong >= START_GO) S.armed = true;
     }
     if (!back) S.moved += step;
+    S.backNow = back;
     if (S.moved >= START_FREE) S.armed = true;
     if (S.armed) {
       logEvent('gps', 'Bus on its way: off-route alarms on');
@@ -2048,7 +2049,10 @@ function onFix(lat, lon, acc, speed, heading){
     if (!S.detour) planDetour(lat, lon);
     if (!detourGuide(lat, lon, speed)) { $('detail').textContent = `The route is ${sideOf(lat, lon, nb)}.`; $('turn').hidden = true; }
   }
-  else guide(lat, lon, speed, acc);
+  // Before departure, turns are said only once the bus moves off forwards: not while it sits at the first
+  // stand, or comes along the route the wrong way to reach it (603 at Castle Hill: "turn left onto Crane
+  // Road" said at the stand, heard as directions back the way it had come)
+  else if (S.armed || (speed != null && speed > 2 && !S.backNow)) guide(lat, lon, speed, acc);
 }
 function setView(v){
   const d = $('drive'); d.classList.remove('off','wait','end');
@@ -2089,7 +2093,7 @@ function start(bus, sim, cands, chosen){
   say(chosen && chosen.charter ? `Charter to ${chosen.dest}.` : sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
   Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
     finished:false, nearEnd:false, travelled:0, lastOn:null, lastOnRoute:null, detour:null, detourAt:0, detourBusy:false, joined:false, offRoute:false,
-    armed:false, armRoute:null, minAlong:0, prevAlong:null, moved:0, prevFix:null, startSaid:false,
+    armed:false, backNow:false, armRoute:null, minAlong:0, prevAlong:null, moved:0, prevFix:null, startSaid:false,
     overCount:0, underCount:0, lastAlert:0, prev:null, heading:null});
   $('busTag').textContent = bus; $('sim-tag').hidden = !sim;
   $('dirTag').textContent = S.route ? (S.route.dest ? `Towards ${S.route.dest}` : '') : `Direction: detecting (${cands.length} directions saved)`;

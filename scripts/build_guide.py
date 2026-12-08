@@ -383,6 +383,104 @@ def guide_route(item):
     return rid, {"v": CACHE_V, "ok": len(miss) < len(cuts) - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs,
                  "sec": round(time.time() - t0, 2)}
 
+
+# ---------- diagnosis of the stretches the road map can't follow (build with diag=1) ----------
+def match_opts(piece, radius=30, costing="bus", extra=None):
+    """match_piece with other costing options; returns the matched length, or raises"""
+    shape, last = [], None
+    for k, p in enumerate(piece):
+        if last is None or k == len(piece) - 1 or dist(last, p) >= 3:
+            shape.append({"lat": round(p[0], 6), "lon": round(p[1], 6)}); last = p
+    co = {"height": 3.5, "width": 2.55} if costing == "bus" else {}
+    co.update(extra or {})
+    req = {"shape": shape, "costing": costing, "shape_match": "map_snap", "costing_options": {costing: co},
+           "trace_options": {"search_radius": radius}, "directions_options": {"units": "kilometers"}}
+    j = ACTOR.trace_route(json.dumps(req)); j = json.loads(j) if isinstance(j, str) else j
+    legs = (j.get("trip") or {}).get("legs") or []
+    if not legs: raise ValueError("empty answer")
+    pts = []
+    for leg in legs: pts += decode(leg["shape"], 1e6)
+    return cum_dist(pts)[-1], len(legs)
+
+def near_road(p):
+    try:
+        j = ACTOR.locate(json.dumps({"locations": [{"lat": p[0], "lon": p[1]}], "costing": "bus", "verbose": True}))
+        j = json.loads(j) if isinstance(j, str) else j
+        out = []
+        for e in (j[0].get("edges") or [])[:3]:
+            ei, ed = e.get("edge_info") or {}, e.get("edge") or {}
+            nm = "/".join(n.get("value", n) if isinstance(n, dict) else str(n) for n in (ei.get("names") or [])[:1]) or "?"
+            acc = ed.get("access") or {}
+            fw = ed.get("forward"); cls = (ed.get("classification") or {}).get("classification", "")
+            out.append(f"{nm}[{cls}{',nobus' if acc and not acc.get('bus', True) else ''}{'' if fw is None else (',fw' if fw else ',bw')}] {round(e.get('distance', 0))}m")
+        return "; ".join(out) or "no road near"
+    except Exception as ex:   # noqa: BLE001
+        return f"locate failed: {str(ex)[:60]}"
+
+def diag_piece(item):
+    label, piece = item
+    want = cum_dist(piece)[-1]
+    def ok(**kw):
+        for r in ((30, 75) if "radius" not in kw else (kw.pop("radius"),)):
+            try:
+                got, legs = match_opts(piece, r, **kw)
+                if abs(got - want) <= max(300, want * 0.1): return "ok"
+                last = f"{round(got)}m"
+            except Exception as ex:   # noqa: BLE001
+                last = (str(ex).splitlines() or ["err"])[0][:50]
+        return last
+    res = {"base": ok(), "r150": ok(radius=150), "oneway": ok(extra={"ignore_oneways": True}),
+           "access": ok(extra={"ignore_access": True}), "restr": ok(extra={"ignore_restrictions": True}),
+           "closed": ok(extra={"ignore_closures": True}),
+           "all": ok(extra={"ignore_oneways": True, "ignore_access": True, "ignore_restrictions": True, "ignore_closures": True}),
+           "auto": ok(costing="auto")}
+    fixes = [k for k, v in res.items() if k != "base" and v == "ok"]
+    # windows of about 400 m: where along the piece the match breaks
+    cum = cum_dist(piece); bad = []; i = 0
+    while i < len(piece) - 1:
+        j = i + 1
+        while j < len(piece) - 1 and cum[j] - cum[i] < 400: j += 1
+        w = piece[i:j + 1]; wl = cum[j] - cum[i]
+        if wl > 30:
+            try:
+                got, _ = match_opts(w, 30)
+                if abs(got - wl) > max(80, wl * 0.25): raise ValueError(f"{round(got)}m vs {round(wl)}m")
+            except Exception as ex:   # noqa: BLE001
+                try:
+                    got, _ = match_opts(w, 75)
+                    if abs(got - wl) > max(80, wl * 0.25): raise ValueError(f"{round(got)}m vs {round(wl)}m")
+                except Exception as ex2:   # noqa: BLE001
+                    mid = w[len(w) // 2]
+                    bad.append(f"{mid[0]:.5f},{mid[1]:.5f} ({(str(ex2).splitlines() or ['err'])[0][:40]}; {near_road(mid)})")
+        i = j
+    return label, round(want), res, fixes, bad
+
+def cmd_diag(data_dir, vdir, cache_path):
+    cfg = write_config(vdir)
+    with open(cache_path) as f: cache = json.load(f)
+    items, seen = [], set()
+    for fn in sorted(glob.glob(os.path.join(data_dir, "*", "*", "*.json"))):
+        if fn.endswith("index.json"): continue
+        with open(fn) as f: d = json.load(f)
+        for v in d["directions"]:
+            key = v["id"] + "|" + hashlib.sha1(v["poly"].encode()).hexdigest()[:12]
+            c = cache.get(key)
+            if not c or not c.get("miss") or key in seen: continue
+            seen.add(key)
+            pts = decode(v["poly"]); cum = cum_dist(pts)
+            for a, b in c["miss"]:
+                ia = max(0, bisect.bisect_left(cum, a) - 0); ib = min(len(pts) - 1, bisect.bisect_left(cum, b))
+                if ib - ia < 1: continue
+                items.append((f"{d['city']} {d['bus']} to {v['headsign']} km {a/1000:.1f}-{b/1000:.1f}", pts[ia:ib + 1]))
+    print(f"DIAG {len(items)} stretches the road map can't follow")
+    tally = collections.Counter()
+    with mp.Pool(max(1, os.cpu_count() or 1), initializer=init_worker, initargs=(cfg,)) as pool:
+        for label, want, res, fixes, bad in pool.imap_unordered(diag_piece, items, chunksize=2):
+            tally[",".join(fixes) or "none"] += 1
+            print(f"DIAG {label} ({want} m) base={res['base']} fixed by: {','.join(fixes) or '-'}" +
+                  (f" | fails: {res['all']}" if not fixes else "") + "".join(f"\nDIAGBAD   {b}" for b in bad[:4]), flush=True)
+    print("DIAGTALLY " + json.dumps(tally.most_common()))
+
 # ---------- commands ----------
 def write_config(vdir):
     from valhalla import get_config
@@ -556,4 +654,5 @@ if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "areas": cmd_areas(sys.argv[2], sys.argv[3]); sys.exit()
     if len(sys.argv) >= 4 and sys.argv[1] == "tiles": cmd_tiles(sys.argv[2], sys.argv[3:])
     elif len(sys.argv) == 6 and sys.argv[1] == "guide": cmd_guide(*sys.argv[2:])
+    elif len(sys.argv) == 5 and sys.argv[1] == "diag": cmd_diag(*sys.argv[2:])
     else: sys.exit(__doc__)

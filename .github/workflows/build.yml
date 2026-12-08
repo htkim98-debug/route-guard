@@ -9,6 +9,10 @@ on:
         description: "Print the turn guidance of these buses in the log (e.g. 642X,600)"
         required: false
         default: ""
+      diag:
+        description: "1 = in the log, why the road map can't follow each stretch it can't follow"
+        required: false
+        default: ""
   push:
     branches: [main]
 
@@ -329,6 +333,12 @@ jobs:
           SHOW_BUS="${{ github.event.inputs.show_bus }}" python3 scripts/build_guide.py guide site/data valhalla guide-cache.json guide-report
           cat guide-report/guide-report.md >> "$GITHUB_STEP_SUMMARY"
           head -60 guide-report/guide-report.md
+
+      - name: Why the road map can't follow some stretches (diag=1)
+        if: github.event.inputs.diag == '1' && steps.engine.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 120
+        run: python3 scripts/build_guide.py diag site/data valhalla guide-cache.json
 
       - name: Save the route check report
         if: always()

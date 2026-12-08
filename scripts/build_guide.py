@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 13.5              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 13.6              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -210,6 +210,31 @@ def merge_tangles(man, pts):
         i = j + 1
     return out
 MERGED = [0]
+
+NAMELESS_RE = re.compile(r"^(turn|bear|keep) (left|right)$")
+
+def tidy_final(man, pts):
+    """Clean-ups found by the automatic check of all the directions (scripts/audit_guide.py):
+    - "go all the way around, first exit": a turning circle at the end of a road; the exit adds nothing
+    - two directions under 25 m apart saying the same turn (one without the road name, or two
+      "go straight"s as the road changes name twice): only one is said
+    - "turn right to take the ramp" where the route hardly bends: "keep right to take the ramp" """
+    line = Line(pts); out = []
+    for m in man:
+        s, dr, text = m[0], m[1], m[2]
+        text = re.sub(r"^(at the roundabout, go all the way around), (first|second) exit", r"\1", text)
+        mm = re.match(r"^turn (left|right) (to take .*ramp.*)$", text)
+        if mm and max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40))) < 25: text = f"keep {mm.group(1)} {mm.group(2)}"
+        m = [s, dr, text]
+        if out and s - out[-1][0] < 25:
+            p = out[-1]
+            same_way = p[1] == dr or NAMELESS_RE.match(p[2]) and NAMELESS_RE.match(text) and p[2].split()[1] == text.split()[1]
+            if same_way and NAMELESS_RE.match(text): TIDIED[0] += 1; continue                 # keep the one with the name
+            if same_way and NAMELESS_RE.match(p[2]): out[-1] = m; TIDIED[0] += 1; continue
+            if p[2].startswith("go straight") and text.startswith("go straight"): out[-1] = m; TIDIED[0] += 1; continue
+        out.append(m)
+    return out
+TIDIED = [0]
 RBTFIX = [0]
 
 def roundabout_text(net, exit_n, name="", same=False):
@@ -567,6 +592,7 @@ def guide_route_1(item):
         man = [m for m in man if not (c - L - 10 <= m[0] <= c + L + 10 and "roundabout" not in m[2])]
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
+    man = tidy_final(man, pts)
     return rid, {"v": CACHE_V, "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs,
                  "sec": round(time.time() - t0, 2)}
 

@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 13.7              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 13.8              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -548,10 +548,10 @@ def guide_route_1(item):
                 if not mm or mm.group(1) not in ORDINAL: continue
                 bi0 = next((m["e"] for m in raw if m["type"] == 26 and rc[min(m["b"], len(rp) - 1)] == x[1]), None)
                 if bi0 is None: continue
-                near = [(abs(rc[min(bi, len(rc) - 1)] - rc[min(bi0, len(rc) - 1)]), n) for bi, n in rbts]
+                near = [(dist(rp[min(bi, len(rp) - 1)], rp[min(bi0, len(rp) - 1)]), n) for bi, n in rbts]   # where, not how far along (a path going round twice)
                 if not near: continue
                 dd, n = min(near)
-                if dd <= 40 and 0 < n <= len(ORDINAL) and ORDINAL[n - 1] != mm.group(1):
+                if dd <= 30 and 0 < n <= len(ORDINAL) and ORDINAL[n - 1] != mm.group(1):
                     if rid in DUMP: print(f"RBTFIX {rid} {x[3][0]/1000:.2f} km {mm.group(1)} -> {ORDINAL[n - 1]}: {x[3][2]}")
                     x[3][2] = x[3][2].replace(f", {mm.group(1)} exit", f", {ORDINAL[n - 1]} exit"); RBTFIX[0] += 1
             # forks the directions leave out ("keep left" where the road splits)

@@ -22,7 +22,16 @@ FIRM = re.compile(r"\b(cdc|comfortdelgro|hillsbus|busways|transdev|keolis|transi
                   r"swan transit|torrens transit|southlink|metro tasmania|redline|tassielink|action buses|"
                   r"transport canberra|red bus|premier motor|newcastle transport|busabout|bus depot|bus garage|"
                   r"coach depot|buslines?|bus lines|coachlines|transit australia)\b", re.I)
-NOT_BUS = re.compile(r"\b(trains?|rail|railway|trams?|light rail|metro trains|sydney trains|freight|fuel|oil|gas|"
+# names shared with other businesses (CDC data centres and distribution centres, Surfside dentists,
+# Ventura apartments, Kinetic IT): only a bus depot when the place also says bus, coach or depot
+STRONG = re.compile(r"\b(hillsbus|busways|transdev|keolis|transit systems|forest coach|punchbowl bus|u-go|"
+                    r"state transit|dysons?|path transit|swan transit|torrens transit|southlink|metro tasmania|"
+                    r"tassielink|action buses|transport canberra|busabout|buslines?|bus lines|coachlines|"
+                    r"bus depot|bus garage|coach depot|cdc (nsw|victoria|vic|melbourne|geelong|ballarat)|"
+                    r"ventura (bus|group)|kinetic|sunbus|red bus|skybus)\b", re.I)
+BUSWORD = re.compile(r"\b(bus|buses|coach|coaches|busline)\b", re.I)
+NOT_BUS = re.compile(r"\b(kinetic it|data ?cent(re|er)s?|datacentre|campus|distribution|apartments?|residences|markets?|"
+                     r"museum|dental|school|pre school|tennis|club|clubrooms|reserve|arcade|substation|trains?|rail|railway|trams?|light rail|metro trains|sydney trains|freight|fuel|oil|gas|"
                      r"army|defence|council|shire|city of|government|works|waste|garbage|fire|ambulance|police|postal|post|"
                      r"nbn|energy|energex|powercor|power|water|seqwater|parks|wildlife|supply|track|boat|europcar|roadtek|"
                      r"maintenance|defunct|former)\b", re.I)
@@ -90,11 +99,14 @@ def keep(t):
     if t.get("amenity") == "bus_depot" or t.get("depot") == "bus": return True
     tagged = t.get("landuse") == "depot" or t.get("building") == "depot" or t.get("industrial") in ("depot", "bus_depot")
     if tagged: return bool(BUS_FIRMS.search(text))
-    if re.search(r"\b(depot|garage|layover|stabling|yard)\b", name, re.I) and BUS_FIRMS.search(text): return True
+    bussy = STRONG.search(text) or BUSWORD.search(text)
+    if re.search(r"\b(depot|garage|layover|stabling|yard)\b", name, re.I) and BUS_FIRMS.search(text) \
+            and (bussy or not FIRM.search(text)): return True
     # a car park, building or site of a bus company (many depots are mapped only as that)
     site = (t.get("amenity") in ("parking", "bus_depot") or t.get("landuse") or t.get("building") or t.get("industrial")
             or t.get("depot") or t.get("office"))
-    return bool(site and FIRM.search(text) and not t.get("highway") and not t.get("public_transport"))
+    if t.get("power") or t.get("telecom") or t.get("shop"): return False
+    return bool(site and FIRM.search(text) and bussy and not t.get("highway") and not t.get("public_transport"))
 
 
 def main(src, out):

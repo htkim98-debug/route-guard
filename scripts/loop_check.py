@@ -11,9 +11,10 @@ from build_guide import write_config  # noqa: E402
 
 # (name, lat, lon, heading the bus faces at the stand)
 STANDS = [
-    ("Parramatta Station, Argyle St eastbound", -33.81776, 151.00369, 90),
-    ("Parramatta Station, Argyle St westbound", -33.81765, 151.00420, 270),
-    ("Castle Hill, Old Castle Hill Rd", -33.73205, 151.00490, 0),
+    ("Parramatta Station, Argyle St eastbound", -33.81785, 151.00560, 90),
+    ("Parramatta Station, Argyle St westbound", -33.81772, 151.00600, 270),
+    ("Castle Hill, Old Castle Hill Rd northbound", -33.73205, 151.00490, 0),
+    ("Castle Hill, Old Castle Hill Rd southbound", -33.73205, 151.00490, 180),
     ("Hornsby Station, Station St", -33.70250, 151.09826, 200),
 ]
 TRIES = [(0, 500), (-90, 500), (90, 500), (-45, 700), (45, 700), (0, 900), (-90, 900), (90, 900)]
@@ -43,6 +44,7 @@ def main(vdir):
             km = j["trip"]["summary"]["length"]
             uturn = any("U-turn" in t for t in man)
             print(f"LOOP {name} try {db},{m}: {km:.2f} km{' (U-turn, not used)' if uturn else ''}")
+            if uturn: print("    " + " / ".join(t.rstrip(".") for t in man))
             if not uturn and km <= 8 and (best is None or km < best[0]): best = (km, man)
         if best:
             print(f"LOOP BEST {name}: {best[0]:.2f} km")

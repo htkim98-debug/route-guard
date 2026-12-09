@@ -1607,10 +1607,15 @@ function standHeading(lat, lon, gpsHeading){
   if (last && Date.now() - last.t < 3 * 3600e3 && dist(lat, lon, last.lat, last.lon) < 300) return last.h;
   return S.heading != null ? S.heading : null;
 }
+// points to pass round about, as [bearing off the bus's heading, metres]: near first, then a wider ring
+// (behind and further out) for stands where every near way round needs a U-turn; kept in step with
+// TRIES in scripts/loop_check.py
+const LOOP_TRIES = [[0, 500], [-90, 500], [90, 500], [-45, 700], [45, 700], [0, 900], [-90, 900], [90, 900],
+                    [-135, 700], [135, 700], [180, 600], [0, 1300], [-90, 1300], [90, 1300], [-45, 1300], [45, 1300]];
 async function loopRoute(lat, lon, heading){
-  const tries = [[0, 500], [-90, 500], [90, 500], [-45, 700], [45, 700], [0, 900], [-90, 900], [90, 900]];
   let best = null, lastErr = null;
-  for (const [db, m] of tries) {
+  for (const [i, [db, m]] of LOOP_TRIES.entries()) {
+    if (i === 8 && best) break;                             // the wider ring only when nothing near worked
     const v = offsetPoint(lat, lon, heading + db, m);
     try {
       const r = await busRoute([{lat, lon, name: 'Here', heading},

@@ -9,7 +9,7 @@ sites (the workflow cuts these out of the Australia map first). Kept: places tag
 places named "... Depot" that belong to a bus company or say "bus"/"coach". Train and tram depots are
 left out.
 """
-import json, math, re, sys
+import json, math, os, re, sys, time, urllib.parse, urllib.request
 
 BUS_FIRMS = re.compile(r"\b(bus|buses|coach|coaches|cdc|comfortdelgro|busways|transdev|keolis|transit systems|"
                        r"hillsbus|forest coach|interline|punchbowl bus|u-go mobility|state transit|kinetic|skybus|"
@@ -109,6 +109,55 @@ def keep(t):
     return bool(site and FIRM.search(text) and bussy and not t.get("highway") and not t.get("public_transport"))
 
 
+ROAD = {"road": "rd", "street": "st", "place": "pl", "avenue": "ave", "drive": "dr", "highway": "hwy", "parade": "pde",
+        "crescent": "cres", "lane": "ln", "close": "cl", "court": "ct", "way": "way", "terrace": "tce"}
+
+
+def road_key(name):
+    w = re.sub(r"[^a-z0-9 ]", "", (name or "").lower()).split()
+    return " ".join(ROAD.get(x, x) for x in w)
+
+
+def find_address(d):
+    """Where a depot's street address is, from the map's own address search (Photon, the one the app's place
+    search uses). Taken only if the house number, street and postcode found are the ones asked for."""
+    q = f"{d['no']} {d['street']}, {d['s']} {d['pc']}, Australia"
+    url = "https://photon.komoot.io/api/?" + urllib.parse.urlencode({"q": q, "limit": 5, "lang": "en"})
+    req = urllib.request.Request(url, headers={"User-Agent": "route-guard-depot-build"})
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r: res = json.load(r)
+            break
+        except Exception as e:                    # noqa: BLE001
+            if attempt == 2: print(f"EXTRA {d['n']}: address search failed ({e})"); return None
+            time.sleep(5)
+    for f in res.get("features", []):
+        p = f.get("properties", {})
+        hn = re.match(r"\d+", p.get("housenumber", "") or "")
+        if (hn and hn.group() == d["no"] and road_key(p.get("street")) == road_key(d["street"])
+                and p.get("postcode", d["pc"]) == d["pc"]):
+            lon, lat = f["geometry"]["coordinates"]
+            return round(lat, 6), round(lon, 6)
+    got = [f"{x['properties'].get('housenumber','')} {x['properties'].get('street','')} {x['properties'].get('postcode','')}"
+           for x in res.get("features", [])[:3]]
+    print(f"EXTRA {d['n']}: address not found exactly ({q}); search gave {got}")
+    return None
+
+
+def add_extra(found):
+    """Depots the map has no trace of, from the bus companies' own published addresses (scripts/depots_extra.json).
+    One already on the map within about 400 m is left as the map has it."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "depots_extra.json")
+    if not os.path.exists(path): return
+    for d in json.load(open(path)):
+        ll = find_address(d)
+        if not ll: continue
+        near = [x for x in found if abs(x["lat"] - ll[0]) < 0.004 and abs(x["lon"] - ll[1]) < 0.005]
+        if near: print(f"EXTRA {d['n']}: on the map already as {near[0]['n']}"); continue
+        found.append({"n": d["n"], "o": d["o"], "s": d["s"], "lat": ll[0], "lon": ll[1]})
+        print(f"EXTRA {d['n']}: added at {ll[0]},{ll[1]} ({d['no']} {d['street']}, {d['s']})")
+
+
 def main(src, out):
     found = []
     with open(src) as f:
@@ -134,6 +183,7 @@ def main(src, out):
             found.append({"n": name, "o": t.get("operator") or t.get("brand") or "",
                           "s": t.get("addr:suburb") or t.get("addr:city") or "",
                           "lat": round(c[0], 6), "lon": round(c[1], 6)})
+    add_extra(found)
     found.sort(key=lambda d: (d["n"].lower(), d["lat"]))
     out_list = []
     for d in found:                              # one per depot: the same name within 400 m is one place

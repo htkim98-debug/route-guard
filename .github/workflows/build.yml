@@ -274,8 +274,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: depots.json
-          key: depots-v4-${{ steps.when.outputs.week }}
-          restore-keys: depots-v4-
+          key: depots-v5-${{ steps.when.outputs.week }}
+          restore-keys: depots-v5-
 
       - name: Bus depots from OpenStreetMap
         if: steps.depots.outputs.cache-hit != 'true'
@@ -304,7 +304,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: depots.json
-          key: depots-v4-${{ steps.when.outputs.week }}
+          key: depots-v5-${{ steps.when.outputs.week }}
 
       - name: Add the bus depot list to the app
         run: if [ -f depots.json ]; then cp depots.json site/data/depots.json; echo "$(python3 -c 'import json;print(len(json.load(open("depots.json"))))') bus depots"; fi

@@ -1,11 +1,11 @@
 [
   {"n": "CDC NSW Rouse Hill Depot", "o": "CDC NSW", "s": "Rouse Hill", "no": "5", "street": "Rosario Place", "pc": "2155", "src": "cdcbus.com.au head office and depots"},
-  {"n": "CDC NSW Northmead Depot", "o": "CDC NSW", "s": "Northmead", "no": "17", "street": "Boundary Road", "pc": "2152", "src": "Waze place listing"},
   {"n": "CDC NSW Mount Kuring-gai Depot", "o": "CDC NSW", "s": "Mount Kuring-gai", "no": "33", "street": "Beaumont Road", "pc": "2080", "src": "cdcbus.com.au"},
   {"n": "CDC NSW Terrey Hills Depot", "o": "CDC NSW", "s": "Terrey Hills", "no": "335", "street": "Mona Vale Road", "pc": "2084", "src": "cdcbus.com.au head office and depots"},
   {"n": "CDC NSW Cromer Depot", "o": "CDC NSW", "s": "Cromer", "no": "21", "street": "Middleton Road", "pc": "2099", "src": "cdcbus.com.au head office and depots"},
   {"n": "CDC NSW St Marys Depot", "o": "CDC NSW", "s": "St Marys", "no": "93", "street": "Lee Holm Road", "pc": "2760", "src": "cdcbus.com.au head office and depots"},
   {"n": "CDC NSW Dural Depot", "o": "CDC NSW", "s": "Dural", "no": "282", "street": "New Line Road", "pc": "2158", "src": "cdcbus.com.au head office and depots"},
   {"n": "Busways Blacktown Depot", "o": "Busways", "s": "Glendenning", "no": "150", "street": "Glendenning Road", "pc": "2761", "src": "busways.com.au contact"},
-  {"n": "Busways Penrith Depot", "o": "Busways", "s": "Penrith", "no": "47", "street": "Mullins Road", "pc": "2750", "src": "busways.com.au contact"}
+  {"n": "Busways Penrith Depot", "o": "Busways", "s": "Penrith", "no": "47", "street": "Mullins Road", "pc": "2750", "src": "busways.com.au contact"},
+  {"closed": "northmead", "note": "CDC NSW Northmead depot closed; it moved to Rouse Hill and was renamed CDC NSW Rouse Hill (driver's report)"}
 ]

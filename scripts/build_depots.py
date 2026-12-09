@@ -149,7 +149,12 @@ def add_extra(found):
     One already on the map within about 400 m is left as the map has it."""
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "depots_extra.json")
     if not os.path.exists(path): return
-    for d in json.load(open(path)):
+    extra = json.load(open(path))
+    gone = [d["closed"] for d in extra if "closed" in d]
+    for x in [x for x in found if any(g in f"{x['n']} {x['s']}".lower() for g in gone) and FIRM.search(f"{x['n']} {x['o']}")]:
+        found.remove(x); print(f"EXTRA {x['n']}: closed, left out")
+    for d in extra:
+        if "closed" in d: continue
         ll = find_address(d)
         if not ll: continue
         near = [x for x in found if abs(x["lat"] - ll[0]) < 0.004 and abs(x["lon"] - ll[1]) < 0.005]

@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 15.3              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 15.4              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -441,6 +441,7 @@ FORK_APART = 12            # ... and at least this far apart
 FORK_USES = {"road", "ramp", "turn_channel", "bus", "busway", "service_road", None}
 
 FORK_ERR = [0]
+RENAMED_FORKS = []          # forks said because a big road splits where it changes its name (for the log)
 EXIT_USES = {"road", "ramp", "bus", "busway", "service_road", None}
 
 def fork_turns(rp, loose=False, debug=False):
@@ -533,16 +534,27 @@ def fork_turns(rp, loose=False, debug=False):
             y = (d_o * d_x < 0 and 15 <= abs(d_o) <= FORK_DEG + 5 and abs(d_x) <= 60
                  and abs(abs(d_x) - abs(d_o)) <= 20 and x.get("use") == "road"
                  and fname and fname in (e.get("names") or []))
+            renamed = None
             if not y:
                 if abs(d_x) > FORK_DEG or abs(d_o) > FORK_DEG: continue
                 # only where the other way is as straight on as the bus's (or more): the way a driver who
                 # doesn't know the route would carry on. A side road branching off a road that carries on
-                # straight is no fork to say.
-                if abs(d_x) > abs(d_o) + 5: continue
+                # straight is no fork to say ...
+                if abs(d_x) > abs(d_o) + 5:
+                    # ... except where a big road splits just where it changes its name, an exit ramp
+                    # peeling off one side and the bus carrying on onto the newly named road on the other
+                    # (642X at the south end of the Harbour Bridge: Bradfield Highway becomes the Western
+                    # Distributor and the Clarence Street ramp peels off left; the bus keeps right, and
+                    # nothing was said). Said as "keep right onto Western Distributor".
+                    renamed = renamed_here(edges, k, f) if (
+                        abs(d_o) <= 15 and abs(d_x) <= 25 and x.get("use") in ("ramp", "road")
+                        and e.get("road_class") in BIG_ROADS) else None
+                    if not renamed: continue
             # the bus takes the more-left way: keep left; the more-right: keep right
             dr = "l" if d_o < d_x else "r"
             name = (f.get("names") or [""])[0]
             stay = name and name in (e.get("names") or [])
+            if renamed: name, stay = renamed, False
             if stay:
                 # the road the bus is on soon after, where the road map changes its name with no direction
                 # (590 at Wahroonga: "keep right to stay on Pacific Highway" was said where the bus keeps right
@@ -555,10 +567,26 @@ def fork_turns(rp, loose=False, debug=False):
             # where in rp: the end of edge e, found as the nearest rp point to that shape point
             q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
             bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
+            if renamed: RENAMED_FORKS.append(f"{rp[bi][0]:.5f},{rp[bi][1]:.5f} {text} (bus {round(d_o)}, other way {round(d_x)})")
             out.append((bi, dr, text, round(d_o), round(d_x))); break
     return out, rbts
 
 REF_RE = re.compile(r"[A-Za-z]{0,2}\d+[A-Za-z]?")
+BIG_ROADS = {"motorway", "trunk", "primary", "secondary"}
+
+
+def renamed_here(edges, k, f, back=0.15):
+    """The bus's road's new name if it took that name within `back` km before the end of edges[k] (route
+    numbers left aside), else None."""
+    real = lambda g: [n for n in (g.get("names") or []) if not REF_RE.fullmatch(n)]
+    new = real(f)
+    if not new: return None
+    have, run, j = {n.lower() for n in new}, 0.0, k
+    while j >= 0 and run <= back:
+        old = {n.lower() for n in real(edges[j])}
+        if old and not old & have: return new[0]
+        run += edges[j].get("length", 0) or 0; j -= 1
+    return None
 
 def later_name(edges, k, names, within=0.4, lasting=0.2):
     """The new name of the road from edges[k] on, if it changes (by name, not route number) within
@@ -608,6 +636,7 @@ def guide_route_1(item):
     """Turn list for one route shape: [[s, dir, text], ...] along the timetable line, plus problems."""
     rid, poly = item
     t0 = time.time()
+    RENAMED_FORKS.clear()
     pts = decode(poly)
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
@@ -798,7 +827,7 @@ def guide_route_1(item):
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
     man = tidy_final(man, pts, first.get("start"))
-    return rid, {"v": CACHE_V, "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
+    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
                  "sec": round(time.time() - t0, 2)}
 
 
@@ -977,6 +1006,9 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     print(f"turn-arounds added: {n_ta}; slight bends said as \"go straight\": {n_st}")
     n_keep = sum(1 for c in keep.values() for m in c["man"] if m[2].startswith("keep "))
     print(f"\"keep left/right\" turns (forks): {n_keep}")
+    uniq = sorted({x for c in keep.values() for x in c.get("rf", [])})
+    print(f"forks onto a newly named big road: {len(uniq)} places")
+    for x in uniq[:150]: print(f"  RENAMEDFORK {x}")
     tmp = cache_path + ".tmp"
     with open(tmp, "w") as f: json.dump(keep, f, separators=(",", ":"))
     os.replace(tmp, cache_path)

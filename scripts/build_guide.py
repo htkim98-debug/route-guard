@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 14.1              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 14.2              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -561,14 +561,18 @@ def guide_route_1(item):
                 # "Bear left/right" where the route hardly bends (the road just changes its name, e.g. onto
                 # the T-way at Westmead) is said as "go straight": the bus doesn't turn there. Forks
                 # ("keep left/right") are left as they are.
-                if m["type"] in (9, 16) and max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40))) < 20:
+                # (only where the line is drawn closely enough to tell: a line drawn stop to stop in long straight
+                # pieces doesn't bend at corners at all - 3576 at Round Corner, Dural, "go straight onto Galston
+                # Road" for a plain right turn)
+                fine = seg_len(line.cum, s) <= 40
+                if m["type"] in (9, 16) and fine and max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40))) < 20:
                     text = re.sub(r"^Bear (left|right)", "Go straight", text); dr = "s"
                 # "Turn left/right" where the line carries on the same way, only a few metres to the side:
                 # where it hardly bends there (the road just changes its name at a crossing) it is said as
                 # "go straight"; where it bends a little (3103 onto Morris Grove at William Clarke
                 # College) as "bear left/right". Sharp left-then-right steps (offset crossroads, 549 at
                 # Swansea) and bigger ones (Nelson Road to Hynds Road) stay turns.
-                if m["type"] in (10, 15):
+                if m["type"] in (10, 15) and fine:
                     net, side = line.jog(s)
                     bend = max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40)))
                     if abs(net) < 25 and side < 12 and bend < 60:

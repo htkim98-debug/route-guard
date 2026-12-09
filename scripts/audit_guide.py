@@ -54,6 +54,10 @@ def check(pts, cum, man):
                 out.append(("wrong_side", s, f"{t}  [line turns {round(net)} deg]"))
             elif abs(net) < 12 and abs(bend(s, 80, 20)) < 12:
                 out.append(("no_bend", s, f"{t}  [line turns {round(net)} deg]"))
+        if re.match(r"^go straight\b", t) and 100 < s < total - 100:
+            b1, b2 = bend(s, 30, 8), bend(s, 80, 20)
+            if b1 * b2 > 0 and min(abs(b1), abs(b2)) >= 45 and max(abs(b1), abs(b2)) <= 160:
+                out.append(("straight_bends", s, f"{t}  [line turns {round(b2)} deg]"))
         if NAMELESS.match(t) and 300 < s < total - 300: out.append(("nameless", s, t))
         if t.lower().startswith("make a u-turn") and 300 < s < total - 300: out.append(("uturn", s, t))
         if prev:
@@ -63,7 +67,7 @@ def check(pts, cum, man):
     res = [(kind, s, txt, at(s)) for kind, s, txt in out]
     if os.environ.get("AUDIT_DETAIL"):         # every place of these kinds, with what is said around it, for working out why
         for kind, s, txt, p in res:
-            if kind not in ("wrong_side", "uturn", "no_bend"): continue
+            if kind not in ("wrong_side", "uturn", "no_bend", "straight_bends"): continue
             k = next(i for i, m in enumerate(man) if abs(m[0] - s) < 1e-6 or m[0] == s)
             ctx = [f"{round(m[0] - s)}m {m[2]}" for m in man[max(0, k - 2):k + 3]]
             DETAIL.append({"kind": kind, "s": round(s), "total": round(total), "text": txt, "at": [round(p[0], 5), round(p[1], 5)],
@@ -96,7 +100,7 @@ def main(data_dir, report=None):
     desc = {"rbt_exit": "roundabout exit number doesn't fit the turn", "wrong_side": "left/right opposite to the route line",
             "no_bend": "turn where the route line hardly bends", "nameless": "turn with no road name",
             "close": "two directions under 25 m apart", "repeat": "same direction twice within 150 m",
-            "uturn": "U-turn in the middle of a route"}
+            "uturn": "U-turn in the middle of a route", "straight_bends": "\"go straight\" where the route line turns"}
     for kind in desc: lines.append(f"| {kind} | {len(places[kind])} | {desc[kind]} |")
     for kind in desc:
         rows = sorted(places[kind].values(), key=lambda r: (-r["routes"], r["city"], r["bus"]))

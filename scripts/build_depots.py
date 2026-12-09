@@ -16,6 +16,12 @@ BUS_FIRMS = re.compile(r"\b(bus|buses|coach|coaches|cdc|comfortdelgro|busways|tr
                        r"ventura|dysons|cdc victoria|surfside|sunbus|translink|transperth|path transit|swan transit|"
                        r"adelaide metro|torrens transit|southlink|metro tasmania|redline|tassielink|action buses|transport canberra|"
                        r"red bus|premier motor|newcastle transport|busabout|buslines?|bus lines|buslink|coachlines|transit)\b", re.I)
+# a bus company's own name (not just "bus"): a site carrying one is that company's depot, office or yard
+FIRM = re.compile(r"\b(cdc|comfortdelgro|hillsbus|busways|transdev|keolis|transit systems|forest coach|interline|"
+                  r"punchbowl bus|u-go|state transit|kinetic|skybus|ventura|dysons|surfside|sunbus|path transit|"
+                  r"swan transit|torrens transit|southlink|metro tasmania|redline|tassielink|action buses|"
+                  r"transport canberra|red bus|premier motor|newcastle transport|busabout|bus depot|bus garage|"
+                  r"coach depot|buslines?|bus lines|coachlines|transit australia)\b", re.I)
 NOT_BUS = re.compile(r"\b(trains?|rail|railway|trams?|light rail|metro trains|sydney trains|freight|fuel|oil|gas|"
                      r"army|defence|council|shire|city of|government|works|waste|garbage|fire|ambulance|police|postal|post|"
                      r"nbn|energy|energex|powercor|power|water|seqwater|parks|wildlife|supply|track|boat|europcar|roadtek|"
@@ -84,7 +90,11 @@ def keep(t):
     if t.get("amenity") == "bus_depot" or t.get("depot") == "bus": return True
     tagged = t.get("landuse") == "depot" or t.get("building") == "depot" or t.get("industrial") in ("depot", "bus_depot")
     if tagged: return bool(BUS_FIRMS.search(text))
-    return bool(re.search(r"\b(depot|garage|layover|stabling)\b", name, re.I) and BUS_FIRMS.search(text))
+    if re.search(r"\b(depot|garage|layover|stabling|yard)\b", name, re.I) and BUS_FIRMS.search(text): return True
+    # a car park, building or site of a bus company (many depots are mapped only as that)
+    site = (t.get("amenity") in ("parking", "bus_depot") or t.get("landuse") or t.get("building") or t.get("industrial")
+            or t.get("depot") or t.get("office"))
+    return bool(site and FIRM.search(text) and not t.get("highway") and not t.get("public_transport"))
 
 
 def main(src, out):
@@ -96,7 +106,14 @@ def main(src, out):
             try: ft = json.loads(line)
             except ValueError: continue
             t = ft.get("properties") or {}
-            if not keep(t) or not ft.get("geometry"): continue
+            if not ft.get("geometry"): continue
+            if not keep(t):
+                text = " ".join(t.get(k, "") for k in ("name", "operator", "brand", "owner"))
+                if FIRM.search(text):                # named for a bus company but left out: listed, to check
+                    c = centre(ft["geometry"])
+                    tags = ",".join(f"{k}={v}" for k, v in t.items() if not k.startswith(("addr:", "@")))[:200]
+                    if c: print(f"SKIP {c[0]:.5f},{c[1]:.5f} {tags}")
+                continue
             c = centre(ft["geometry"])
             if not c: continue
             who = t.get("operator") or t.get("brand")

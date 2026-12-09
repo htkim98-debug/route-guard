@@ -508,8 +508,15 @@ def fork_turns(rp, loose=False, debug=False):
         k = j + 1
     out = []
     ang = lambda a: (a + 540) % 360 - 180
+    km_at = 0.0
     for k in range(len(edges) - 1):
         e, f = edges[k], edges[k + 1]
+        km_at += e.get("length", 0) or 0
+        if debug and "end_heading" in e and "begin_heading" in f:
+            xs = [(x.get("begin_heading"), x.get("use"), x.get("road_class"), x.get("driveability"))
+                  for x in ((e.get("end_node") or {}).get("intersecting_edges") or [])]
+            if xs: print(f"EDGE {km_at:.3f} {e.get('names')} {e.get('use')} -> {f.get('names')} {f.get('use')} "
+                          f"turn {round(ang(f['begin_heading'] - e['end_heading']))} others {[(round(ang(h - e['end_heading'])) if h is not None else None, u, rc, dv) for h, u, rc, dv in xs]}", flush=True)
         if "end_heading" not in e or "begin_heading" not in f or e.get("roundabout") or f.get("roundabout"): continue
         hin, hout = e["end_heading"], f["begin_heading"]
         d_o = ang(hout - hin)

@@ -118,19 +118,54 @@ def road_key(name):
     return " ".join(ROAD.get(x, x) for x in w)
 
 
+def fetch_json(url, tries=4):
+    req = urllib.request.Request(url, headers={"User-Agent": "route-guard-depot-build"})
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r: return json.load(r)
+        except Exception as e:                    # noqa: BLE001
+            if attempt == tries - 1: raise
+            time.sleep(10 * (attempt + 1))
+
+
+def points_in(o):
+    """(lat, lon) pairs anywhere in a JSON answer (the NSW service's field names are not relied on)."""
+    if isinstance(o, dict):
+        ks = {k.lower(): v for k, v in o.items()}
+        for a, b in (("latitude", "longitude"), ("lat", "lon"), ("lat", "lng"), ("centrey", "centrex"), ("y", "x")):
+            if a in ks and b in ks:
+                try:
+                    la, lo = float(ks[a]), float(ks[b])
+                    if -44 < la < -9 and 112 < lo < 154: yield la, lo
+                except (TypeError, ValueError): pass
+        for v in o.values(): yield from points_in(v)
+    elif isinstance(o, list):
+        for v in o: yield from points_in(v)
+
+
+def nsw_address(d):
+    """NSW addresses: the NSW Government's address service (Spatial Services), from the official address list."""
+    words = d["street"].upper().split()
+    url = "https://maps.six.nsw.gov.au/services/public/Address_Location?" + urllib.parse.urlencode({
+        "houseNumber": d["no"], "roadName": " ".join(words[:-1]), "roadType": words[-1],
+        "suburb": d["s"].upper(), "postCode": d["pc"], "projection": "EPSG:4326"})
+    try: res = fetch_json(url)
+    except Exception as e:                        # noqa: BLE001
+        print(f"EXTRA {d['n']}: NSW address service failed ({e})"); return None
+    pts = list(points_in(res))
+    print(f"EXTRA {d['n']}: NSW address service gave {json.dumps(res)[:300]}")
+    return (round(pts[0][0], 6), round(pts[0][1], 6)) if pts else None
+
+
 def find_address(d):
     """Where a depot's street address is, from the map's own address search (Photon, the one the app's place
     search uses). Taken only if the house number, street and postcode found are the ones asked for."""
     q = f"{d['no']} {d['street']}, {d['s']} {d['pc']}, Australia"
     url = "https://photon.komoot.io/api/?" + urllib.parse.urlencode({"q": q, "limit": 5, "lang": "en"})
-    req = urllib.request.Request(url, headers={"User-Agent": "route-guard-depot-build"})
-    for attempt in range(3):
-        try:
-            with urllib.request.urlopen(req, timeout=30) as r: res = json.load(r)
-            break
-        except Exception as e:                    # noqa: BLE001
-            if attempt == 2: print(f"EXTRA {d['n']}: address search failed ({e})"); return None
-            time.sleep(5)
+    try: res = fetch_json(url)
+    except Exception as e:                        # noqa: BLE001
+        print(f"EXTRA {d['n']}: address search failed ({e})"); res = {}
+    street = None                                 # where the street itself is, to check the NSW answer against
     for f in res.get("features", []):
         p = f.get("properties", {})
         hn = re.match(r"\d+", p.get("housenumber", "") or "")
@@ -138,6 +173,16 @@ def find_address(d):
                 and p.get("postcode", d["pc"]) == d["pc"]):
             lon, lat = f["geometry"]["coordinates"]
             return round(lat, 6), round(lon, 6)
+        if street is None and road_key(p.get("street") or p.get("name")) == road_key(d["street"]) and p.get("postcode", d["pc"]) == d["pc"]:
+            lon, lat = f["geometry"]["coordinates"]; street = (lat, lon)
+    if d["pc"].startswith("2"):
+        ll = nsw_address(d)
+        if ll:
+            km = math.hypot(ll[0] - street[0], (ll[1] - street[1]) * math.cos(math.radians(ll[0]))) * 111 if street else None
+            if km is None or km < 3:              # the street the map knows is near by (or the map doesn't know it)
+                print(f"EXTRA {d['n']}: placed by the NSW address service" + (f", {km:.1f} km from the street on the map" if km is not None else ""))
+                return ll
+            print(f"EXTRA {d['n']}: NSW address service point is {km:.1f} km from {d['street']} on the map, not used")
     got = [f"{x['properties'].get('housenumber','')} {x['properties'].get('street','')} {x['properties'].get('postcode','')}"
            for x in res.get("features", [])[:3]]
     print(f"EXTRA {d['n']}: address not found exactly ({q}); search gave {got}")
@@ -158,12 +203,18 @@ def add_extra(found):
         ll = find_address(d)
         if not ll: continue
         near = [x for x in found if abs(x["lat"] - ll[0]) < 0.004 and abs(x["lon"] - ll[1]) < 0.005]
-        if near: print(f"EXTRA {d['n']}: on the map already as {near[0]['n']}"); continue
+        if near:                                  # on the map already: kept, with the company's name added for search
+            x = near[0]
+            if d["o"].lower() not in f"{x['n']} {x['o']}".lower(): x["o"] = f"{x['o']}, {d['o']}" if x["o"] else d["o"]
+            x["s"] = x["s"] or d["s"]
+            print(f"EXTRA {d['n']}: on the map already as {x['n']} ({x['o']}, {x['s']})"); continue
         found.append({"n": d["n"], "o": d["o"], "s": d["s"], "lat": ll[0], "lon": ll[1]})
         print(f"EXTRA {d['n']}: added at {ll[0]},{ll[1]} ({d['no']} {d['street']}, {d['s']})")
 
 
 def main(src, out):
+    if src == "--extra-only":                     # just the published-address depots, to check the address search
+        found = []; add_extra(found); print(json.dumps(found, indent=1)); return
     found = []
     with open(src) as f:
         for line in f:

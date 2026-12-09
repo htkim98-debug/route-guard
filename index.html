@@ -1987,11 +1987,13 @@ function onFix(lat, lon, acc, speed, heading){
   else if (over) { S.overCount++; S.underCount = 0; }
   else if (nb.d < thr * 0.75) { S.underCount++; S.overCount = 0; }
 
+  startTurn(lat, lon, speed);      // (before joining: the stand can be off the route line)
   // Not yet on the route (e.g. still at the depot): show distance, no alarm.
   if (!S.joined) {
     if (S.underCount >= 1) {
       S.joined = true; setView('on'); vibrate(150);
       // Before departure the alarms wait (see below): say so, so "on route" isn't taken as alarms on
+      if (!(S.startTurnAt && Date.now() - S.startTurnAt < 8000))     // not over the turn just said leaving the stand
       say(S.route && S.route.charter ? 'On route.' : S.armed ? `Bus ${S.bus}. On route.` : `Bus ${S.bus}. Route found. Off-route alerts start once you depart.`);
     } else {
       setView('wait'); $('status').textContent = 'NOT ON ROUTE YET';
@@ -2063,6 +2065,27 @@ function onFix(lat, lon, acc, speed, heading){
   // Road" said at the stand, heard as directions back the way it had come)
   else if (S.armed || (speed != null && speed > 2 && !S.backNow)) guide(lat, lon, speed, acc);
 }
+/* Leaving the stand: many trips start where the stand's exit road meets the first road of the route
+   (600 and 662 at Castle Hill Station, Stand A, out onto Old Northern Road). The route line starts on
+   that road, so its directions have no turn there. Once the bus has stood still near the start and then
+   moves off, coming at the start of the route across it, the turn onto it is said: "Turn left onto Old
+   Northern Road". */
+function startTurn(lat, lon, speed){
+  const r = S.route || (S.cands && S.cands.length === 1 ? S.cands[0] : null), g = r && r.guide;
+  if (!g || !g.start || S.startTurnDone || !r.pts || r.pts.length < 2) return;
+  const p0 = r.pts[0], d0 = dist(lat, lon, p0[0], p0[1]);
+  if (speed != null && speed < 1) { if (d0 < 200) S.stillFixes = (S.stillFixes || 0) + 1; return; }
+  if ((S.stillFixes || 0) < 4 || speed == null || speed < 2 || S.heading == null) return;
+  const c = routeCum(r), q = nearest(r.pts, lat, lon), along = c[q.i] + q.t * (c[q.i+1] - c[q.i]);
+  if (along > 60 || d0 > 80) { S.startTurnDone = true; return; }       // already under way along the route
+  if (d0 > 45) return;
+  let k = 1; while (k < r.pts.length - 1 && c[k] < 30) k++;
+  const td = ((bearing(p0[0], p0[1], r.pts[k][0], r.pts[k][1]) - S.heading + 540) % 360) - 180;
+  if (Math.abs(td) < 40) { S.startTurnDone = true; return; }           // already heading along it
+  if (Math.abs(td) > 140) return;
+  const text = `Turn ${td > 0 ? 'right' : 'left'} onto ${g.start}.`;
+  if (sayGuide(text)) { S.startTurnDone = true; S.startTurnAt = Date.now(); showTurn(td > 0 ? '↱' : '↰', text); logEvent('guide', 'Leaving the stand: ' + text); }
+}
 function setView(v){
   const d = $('drive'); d.classList.remove('off','wait','end');
   if (v === 'off') { d.classList.add('off'); $('status').textContent = 'OFF ROUTE'; }
@@ -2102,7 +2125,7 @@ function start(bus, sim, cands, chosen){
   say(chosen && chosen.charter ? `Charter to ${chosen.dest}.` : sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
   Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
     finished:false, nearEnd:false, travelled:0, lastOn:null, lastOnRoute:null, detour:null, detourAt:0, detourBusy:false, joined:false, offRoute:false,
-    armed:false, backNow:false, armRoute:null, minAlong:0, prevAlong:null, moved:0, prevFix:null, startSaid:false,
+    armed:false, backNow:false, startTurnDone:false, startTurnAt:0, stillFixes:0, armRoute:null, minAlong:0, prevAlong:null, moved:0, prevFix:null, startSaid:false,
     overCount:0, underCount:0, lastAlert:0, prev:null, heading:null});
   $('busTag').textContent = bus; $('sim-tag').hidden = !sim;
   $('dirTag').textContent = S.route ? (S.route.dest ? `Towards ${S.route.dest}` : '') : `Direction: detecting (${cands.length} directions saved)`;

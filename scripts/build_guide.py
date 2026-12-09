@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 13.9              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 14.0              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -448,6 +448,7 @@ def guide_route_1(item):
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
     tas = turnarounds(pts)
+    first = {}               # the road the route starts on (said when the bus turns onto it from its stand)
     def match_all(cuts):
         man, miss, issues = [], [], []; spurs = 0; forks = 0
         for c in range(len(cuts) - 1):
@@ -491,6 +492,8 @@ def guide_route_1(item):
                 issues.append({"kind": "no_match", "km": round(s0 / 1000, 1), "to_km": round(cum[b] / 1000, 1),
                                "lat": round(piece[0][0], 5), "lon": round(piece[0][1], 5), "detail": msg})
                 continue
+            if c == 0 and raw and raw[0].get("type") in (1, 2, 3) and raw[0].get("street_names"):
+                first["start"] = raw[0]["street_names"][0]
             # where the road map runs far from the timetable line (sampled about every 20 m)
             run_start = run_max = None; prev_s = 0.0; lastc = -1e9
             for i, p in enumerate(rp):
@@ -627,7 +630,7 @@ def guide_route_1(item):
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
     man = tidy_final(man, pts)
-    return rid, {"v": CACHE_V, "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs,
+    return rid, {"v": CACHE_V, "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
                  "sec": round(time.time() - t0, 2)}
 
 
@@ -818,6 +821,7 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
             c = keep.get(key)
             if c and c["ok"]:
                 v["guide"] = {"man": c["man"]}
+                if c.get("start"): v["guide"]["start"] = c["start"]
                 if c["miss"]: v["guide"]["miss"] = c["miss"]
         with open(fn, "w") as f: json.dump(d, f, separators=(",", ":"))
 
@@ -830,6 +834,7 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
             at = lambda s: pts[min(range(len(cum)), key=lambda i: abs(cum[i] - s))]
             print(f"\n== {d['city']} {d['bus']} towards {v['headsign']} ({v.get('desc', '')}, {v.get('km', '?')} km, {v['id']})")
             g = v.get("guide") or {}
+            if g.get("start"): print(f"  starts on {g['start']}")
             for s, dr, text in g.get("man", []):
                 p = at(s); print(f"  {s/1000:6.2f} km  {dr}  {text}   ({p[0]:.5f},{p[1]:.5f})")
             for a, b in g.get("miss", []): print(f"  km {a/1000:.1f}-{b/1000:.1f}: no road map (route shape guidance)")

@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 14.5              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 14.6              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -304,6 +304,10 @@ def tidy_final(man, pts, start=None):
             if b1 * b2 > 0 and min(abs(b1), abs(b2)) >= 45 and max(abs(b1), abs(b2)) <= 160:
                 side = "right" if b1 > 0 else "left"
                 text = re.sub(r"^go straight", f"turn {side}", text); dr = side[0]; FLIPPED[0] += 1
+        # a bare "go straight" between two turns close on either side, where the line is too coarse to tell
+        # (4611 at Campbell Street: round a loop and back out): it says nothing useful and may be a corner
+        if text == "go straight" and any(0 < s - x[0] <= 120 for x in man) and any(0 < x[0] - s <= 120 for x in man):
+            TIDIED[0] += 1; continue
         text = re.sub(r"^(at the roundabout, go all the way around), (first|second) exit", r"\1", text)
         mm = re.match(r"^turn (left|right) (to take .*ramp.*)$", text)
         if mm and max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40))) < 25: text = f"keep {mm.group(1)} {mm.group(2)}"

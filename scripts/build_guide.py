@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 14.8              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 14.9              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -309,6 +309,10 @@ def tidy_final(man, pts, start=None):
         if text == "go straight" and any(0 < s - x[0] <= 120 for x in man) and any(0 < x[0] - s <= 120 for x in man):
             TIDIED[0] += 1; continue
         text = re.sub(r"^(at the roundabout, go all the way around), (first|second) exit", r"\1", text)
+        # "bear left onto Pacific Highway. Continue on Pacific Highway." (590 at Hornsby): the second half
+        # only says the road again
+        mc = re.search(r"\bonto (.+?)\. continue on (.+?)\.?$", text, re.I)
+        if mc and road_key(mc.group(2)) <= road_key(mc.group(1)): text = text[:mc.start(2) - len(". continue on ")].rstrip(".")
         mm = re.match(r"^turn (left|right) (to take .*ramp.*)$", text)
         if mm and max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40))) < 25: text = f"keep {mm.group(1)} {mm.group(2)}"
         m = [s, dr, text]

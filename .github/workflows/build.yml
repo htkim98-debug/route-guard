@@ -340,7 +340,7 @@ jobs:
         timeout-minutes: 30
         run: |
           mkdir -p guide-report
-          python3 scripts/audit_guide.py site/data guide-report/guide-audit.md
+          AUDIT_DETAIL="${{ github.event.inputs.show_bus }}" python3 scripts/audit_guide.py site/data guide-report/guide-audit.md
           head -c 60000 guide-report/guide-audit.md >> "$GITHUB_STEP_SUMMARY"
 
       - name: Why the road map can't follow some stretches (diag=1)

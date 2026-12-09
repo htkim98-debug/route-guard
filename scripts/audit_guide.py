@@ -17,6 +17,7 @@ import collections, glob, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_guide import decode, cum_dist, bearing, turn, ORDINAL  # noqa: E402
 
+DETAIL = []
 NAMELESS = re.compile(r"^(turn|bear|keep) (left|right)$|^make a u-turn$", re.I)
 RBT = re.compile(r"^at the roundabout, (go straight ahead|turn (left|right)|go all the way around), (\w+) exit")
 
@@ -57,7 +58,15 @@ def check(pts, cum, man):
             if s - prev[0] < 25: out.append(("close", s, f"{prev[2]}  +  {t}  [{round(s - prev[0])} m]"))
             elif s - prev[0] < 150 and prev[2].strip() == t: out.append(("repeat", s, f"{t}  [{round(s - prev[0])} m apart]"))
         prev = (s, dr, text)
-    return [(kind, s, txt, at(s)) for kind, s, txt in out]
+    res = [(kind, s, txt, at(s)) for kind, s, txt in out]
+    if os.environ.get("AUDIT_DETAIL"):         # every place of these kinds, with what is said around it, for working out why
+        for kind, s, txt, p in res:
+            if kind not in ("wrong_side", "uturn", "no_bend"): continue
+            k = next(i for i, m in enumerate(man) if abs(m[0] - s) < 1e-6 or m[0] == s)
+            ctx = [f"{round(m[0] - s)}m {m[2]}" for m in man[max(0, k - 2):k + 3]]
+            DETAIL.append({"kind": kind, "s": round(s), "total": round(total), "text": txt, "at": [round(p[0], 5), round(p[1], 5)],
+                           "bend30": round(bend(s, 30, 8)), "bend80": round(bend(s, 80, 20)), "ctx": ctx})
+    return res
 
 
 def main(data_dir, report=None):
@@ -71,7 +80,10 @@ def main(data_dir, report=None):
             if not g or not g.get("man"): continue
             n_dirs += 1; n_man += len(g["man"])
             pts = decode(v["poly"]); cum = cum_dist(pts)
-            for kind, s, txt, p in check(pts, cum, g["man"]):
+            n0 = len(DETAIL)
+            found = check(pts, cum, g["man"])
+            for x in DETAIL[n0:]: x.update(city=d["city"], bus=d["bus"], to=v["headsign"])
+            for kind, s, txt, p in found:
                 key = (round(p[0], 4), round(p[1], 4))
                 ex = places[kind].get(key)
                 if ex: ex["routes"] += 1
@@ -97,6 +109,11 @@ def main(data_dir, report=None):
     print("AUDIT " + json.dumps({k: len(places[k]) for k in desc}))
     if report:
         with open(report, "w") as f: f.write(text)
+    seen = set()
+    for x in DETAIL:                           # one line per place
+        key = (x["kind"], round(x["at"][0], 4), round(x["at"][1], 4))
+        if key in seen: continue
+        seen.add(key); print("DETAIL " + json.dumps(x))
 
 
 if __name__ == "__main__":

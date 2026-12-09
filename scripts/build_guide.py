@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 14.7              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 14.8              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -239,7 +239,7 @@ def same_road(man, line, start=None):
             net, side = line.jog(s)
             if abs(net) < 30 and side < 40: SAMEROAD[0] += 1; continue
             text = f"{mm.group(1)} {mm.group(2)} to stay on {mm.group(3)}"; SAMEROAD[1] += 1
-        elif ms and cur and road_key(ms.group(2)) & cur and abs(line.turn_at(s, 40)) < 45:
+        elif ms and cur and road_key(ms.group(2)) & cur:          # never of use, whichever way the road curves
             # and a bare "go straight" just before it, along the same road, goes with it
             if out and out[-1][2] == "go straight" and s - out[-1][0] <= 400: out.pop()
             SAMEROAD[0] += 1; continue
@@ -304,13 +304,6 @@ def tidy_final(man, pts, start=None):
             if b1 * b2 > 0 and 45 <= min(abs(b1), abs(b2)) and max(abs(b1), abs(b2)) <= 160 and (b1 > 0) != (mm.group(1) == "right"):
                 side = "right" if b1 > 0 else "left"
                 text = re.sub(r"^turn (left|right)", f"turn {side}", text); dr = side[0]; FLIPPED[0] += 1
-        # "go straight" where the route line, drawn closely enough to tell, plainly turns: never said; the
-        # turn is said the way the line goes (the driver must never hear "straight" at a corner)
-        if text.startswith("go straight") and seg_len(line.cum, s) <= 40 and 100 < s < line.cum[-1] - 100:
-            b1, b2 = line.turn_at(s, 30), line.turn_at(s, 80)
-            if b1 * b2 > 0 and min(abs(b1), abs(b2)) >= 45 and max(abs(b1), abs(b2)) <= 160:
-                side = "right" if b1 > 0 else "left"
-                text = re.sub(r"^go straight", f"turn {side}", text); dr = side[0]; FLIPPED[0] += 1
         # a bare "go straight" between two turns close on either side, where the line is too coarse to tell
         # (4611 at Campbell Street: round a loop and back out): it says nothing useful and may be a corner
         if text == "go straight" and any(0 < s - x[0] <= 120 for x in man) and any(0 < x[0] - s <= 120 for x in man):

@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 13.8              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 13.9              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -252,6 +252,11 @@ def roundabout_text(net, exit_n, name="", same=False):
     if a < 140: return f"at the roundabout, turn {'right' if net > 0 else 'left'}{ex}{onto}", "r" if net > 0 else "l"
     return f"at the roundabout, go all the way around{ex}{onto}", "u"
 
+def rbt_fits(dr, n):
+    """Whether a turn through a roundabout fits its exit number (Australia: round clockwise, so left
+    is the first exit, straight on the second, right the third, mostly)."""
+    return not ((dr == "r" and (n == 1 or n >= 5)) or (dr == "l" and n >= 3) or (dr == "s" and n >= 4))
+
 def roundabout_exit_name(raw, k):
     """The road the bus leaves a roundabout onto (from "...take the 2nd exit onto Smith Street", or the
     "exit the roundabout" step after it), and whether it is the road the bus came in on (then the name
@@ -371,7 +376,9 @@ def fork_turns(rp, loose=False, debug=False):
             if len(uniq) < len(arms): n = n % len(uniq) if n % len(uniq) else len(uniq)
             q = tp[min(edges[j].get("end_shape_index", 0), len(tp) - 1)]
             bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
-            rbts.append((bi, n + 1))
+            # the turn from the road before the roundabout to the road after it, by the roads' own headings
+            ein, eout = (edges[k - 1].get("end_heading") if k > 0 else None), edges[j + 1].get("begin_heading")
+            rbts.append((bi, n + 1, turn(ein, eout) if ein is not None and eout is not None else None))
             if debug: print("RBT " + json.dumps({"at": [round(q[0], 5), round(q[1], 5)], "exit": n + 1, "nodes": seen}), flush=True)
         k = j + 1
     out = []
@@ -548,12 +555,24 @@ def guide_route_1(item):
                 if not mm or mm.group(1) not in ORDINAL: continue
                 bi0 = next((m["e"] for m in raw if m["type"] == 26 and rc[min(m["b"], len(rp) - 1)] == x[1]), None)
                 if bi0 is None: continue
-                near = [(dist(rp[min(bi, len(rp) - 1)], rp[min(bi0, len(rp) - 1)]), n) for bi, n in rbts]   # where, not how far along (a path going round twice)
+                near = [(dist(rp[min(bi, len(rp) - 1)], rp[min(bi0, len(rp) - 1)]), n, en) for bi, n, en in rbts]   # where, not how far along (a path going round twice)
                 if not near: continue
-                dd, n = min(near)
-                if dd <= 30 and 0 < n <= len(ORDINAL) and ORDINAL[n - 1] != mm.group(1):
+                dd, n, en = min(near, key=lambda z: z[0])
+                if dd > 30 or not 0 < n <= len(ORDINAL): continue
+                if ORDINAL[n - 1] != mm.group(1):
                     if rid in DUMP: print(f"RBTFIX {rid} {x[3][0]/1000:.2f} km {mm.group(1)} -> {ORDINAL[n - 1]}: {x[3][2]}")
                     x[3][2] = x[3][2].replace(f", {mm.group(1)} exit", f", {ORDINAL[n - 1]} exit"); RBTFIX[0] += 1
+                # a turn that doesn't fit the exit ("turn right, first exit": in Australia the first exit is
+                # mostly to the left): the turn measured on the route line was thrown off (the route starting
+                # at the roundabout, a curve just before it). Measured again from the roads' own headings;
+                # where that doesn't fit either, the exit alone is said.
+                if not rbt_fits(x[3][1], n):
+                    mi = next(i for i, m in enumerate(raw) if m["type"] == 26 and rc[min(m["b"], len(rp) - 1)] == x[1])
+                    nm, same = roundabout_exit_name(raw, mi)
+                    t2, d2 = roundabout_text(en, n, nm, same) if en is not None else (None, None)
+                    if t2 and rbt_fits(d2, n): x[3][1], x[3][2] = d2, t2
+                    else: x[3][1], x[3][2] = "s", f"at the roundabout, take the {ORDINAL[n - 1]} exit" + (f" onto {nm}" if nm else "")
+                    if rid in DUMP: print(f"RBTDIR {rid} {x[3][0]/1000:.2f} km -> {x[3][2]} (road headings {en})")
             # forks the directions leave out ("keep left" where the road splits)
             for bi, dr, text, d_o, d_x in fk:
                 fs = where_s[bi]; sg = s0 + fs

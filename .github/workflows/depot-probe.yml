@@ -1,0 +1,12 @@
+name: Depot address probe
+on:
+  push:
+    branches: [depot-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/build_depots.py --extra-only x

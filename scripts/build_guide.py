@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 14.9              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 15.0              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -223,7 +223,11 @@ ONTO_RE = re.compile(r"^(turn|bear|keep|make a sharp) (left|right) onto (.+)$")
 ROAD_RE = re.compile(r"\b(?:onto|to stay on|continue on|on) (.+?)\.?$")
 
 def road_key(name):
-    return {x.strip().lower() for x in (name or "").split("/") if x.strip()}
+    """The names of a road, without route numbers ("A28/Pennant Hills Road" and "Pacific Highway/A28" are
+    different roads that share the A28 number, 590 at Wahroonga), unless the road has only its number."""
+    parts = [x.strip().lower() for x in (name or "").split("/") if x.strip()]
+    names = {x for x in parts if not re.fullmatch(r"[a-z]{0,2}\d+[a-z]?", x)}
+    return names or set(parts)
 
 def same_road(man, line, start=None):
     """"Turn left onto Old Northern Road" while the bus is already on Old Northern Road (3576 at Glenorie:
@@ -312,7 +316,7 @@ def tidy_final(man, pts, start=None):
         # "bear left onto Pacific Highway. Continue on Pacific Highway." (590 at Hornsby): the second half
         # only says the road again
         mc = re.search(r"\bonto (.+?)\. continue on (.+?)\.?$", text, re.I)
-        if mc and road_key(mc.group(2)) <= road_key(mc.group(1)): text = text[:mc.start(2) - len(". continue on ")].rstrip(".")
+        if mc and {x.strip().lower() for x in mc.group(2).split('/')} <= {x.strip().lower() for x in mc.group(1).split('/')} | road_key(mc.group(1)): text = text[:mc.start(2) - len(". continue on ")].rstrip(".")
         mm = re.match(r"^turn (left|right) (to take .*ramp.*)$", text)
         if mm and max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40))) < 25: text = f"keep {mm.group(1)} {mm.group(2)}"
         m = [s, dr, text]

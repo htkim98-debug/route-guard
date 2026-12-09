@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 14.0              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 14.1              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -77,6 +77,12 @@ def split_route(pts, cum):
         cuts.append(pick); target = cum[pick] + CHUNK_M
     cuts.append(len(pts) - 1)
     return cuts
+
+def seg_len(cum, s, span=60):
+    """The longest piece of the timetable line between its points within span metres of s: a line drawn
+    stop to stop in long straight pieces can't say which way a corner goes."""
+    i, j = max(0, bisect.bisect_left(cum, s - span) - 1), min(len(cum) - 1, bisect.bisect_right(cum, s + span))
+    return max((cum[k + 1] - cum[k] for k in range(i, j)), default=0.0)
 
 class Line:
     """A polyline in local metres, to find where a point lies along it."""
@@ -220,8 +226,18 @@ def tidy_final(man, pts):
       "go straight"s as the road changes name twice): only one is said
     - "turn right to take the ramp" where the route hardly bends: "keep right to take the ramp" """
     line = Line(pts); out = []
-    for m in man:
+    man = drop_spurs(man, line)
+    for k, m in enumerate(man):
         s, dr, text = m[0], m[1], m[2]
+        # "turn left" where the route line plainly turns right (or the other way round), on a line drawn
+        # closely enough to tell, and no other direction near to make it a pair of turns: the bus goes the
+        # way of the line, so the turn is said that way
+        mm = re.match(r"^turn (left|right)\b", text)
+        if mm and seg_len(line.cum, s) <= 40 and not any(0 < abs(x[0] - s) <= 60 for x in man):
+            b1, b2 = line.turn_at(s, 30), line.turn_at(s, 60)
+            if b1 * b2 > 0 and 45 <= min(abs(b1), abs(b2)) and max(abs(b1), abs(b2)) <= 160 and (b1 > 0) != (mm.group(1) == "right"):
+                side = "right" if b1 > 0 else "left"
+                text = re.sub(r"^turn (left|right)", f"turn {side}", text); dr = side[0]; FLIPPED[0] += 1
         text = re.sub(r"^(at the roundabout, go all the way around), (first|second) exit", r"\1", text)
         mm = re.match(r"^turn (left|right) (to take .*ramp.*)$", text)
         if mm and max(abs(line.turn_at(s, 20)), abs(line.turn_at(s, 40))) < 25: text = f"keep {mm.group(1)} {mm.group(2)}"
@@ -243,6 +259,25 @@ def tidy_final(man, pts):
         out.append(m)
     return out
 TIDIED = [0]
+FLIPPED = [0]
+
+def drop_spurs(man, line):
+    """The matcher going a few metres into a side street and turning back out ("turn left onto Amber Way",
+    "make a right U-turn to stay on Amber Way", "turn left onto Reservoir Road", all within 40 m), where
+    the route line just turns the corner: said as the one turn the line makes, onto the road after."""
+    out, i = [], 0
+    while i < len(man):
+        if i + 2 < len(man) and "u-turn" in man[i + 1][2].lower() and man[i + 2][0] - man[i][0] <= 50 \
+                and re.match(r"^(turn|bear|make a sharp) (left|right)", man[i][2]) and re.match(r"^(turn|bear) (left|right)", man[i + 2][2]):
+            s0 = man[i][0]; b = line.turn_at(s0 + 10, 40)
+            if abs(b) < 150:                    # the line itself doesn't turn back there
+                onto = re.search(r"\b(onto|to stay on|to take) (.+)$", man[i + 2][2])
+                side = "right" if b > 0 else "left"
+                txt = (f"turn {side}" if abs(b) >= 30 else "go straight") + (f" onto {onto.group(2)}" if onto else "")
+                out.append([s0, side[0] if abs(b) >= 30 else "s", txt]); SPURS2[0] += 1; i += 3; continue
+        out.append(man[i]); i += 1
+    return out
+SPURS2 = [0]
 RBTFIX = [0]
 
 def roundabout_text(net, exit_n, name="", same=False):

@@ -15,7 +15,7 @@ Checks (each place is counted once, however many routes and directions pass it):
 """
 import collections, glob, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from build_guide import decode, cum_dist, bearing, turn, ORDINAL  # noqa: E402
+from build_guide import decode, cum_dist, bearing, turn, ORDINAL, seg_len  # noqa: E402
 
 DETAIL = []
 NAMELESS = re.compile(r"^(turn|bear|keep) (left|right)$|^make a u-turn$", re.I)
@@ -46,6 +46,8 @@ def check(pts, cum, man):
                 bad = (("right" in how and (n >= 5 or n == 1)) or ("left" in how and n >= 3)
                        or (how.startswith("go straight") and n >= 4) or ("all the way" in how and n <= 2))
                 if bad: out.append(("rbt_exit", s, t))
+        elif re.match(r"^turn (left|right)\b", t, re.I) and seg_len(cum, s) > 40:
+            pass                    # the line is drawn in long straight pieces here: it can't tell which way a corner goes
         elif re.match(r"^turn (left|right)\b", t, re.I):
             net = bend(s)
             if ("right" in t.split()[1] and net < -35) or ("left" in t.split()[1] and net > 35):

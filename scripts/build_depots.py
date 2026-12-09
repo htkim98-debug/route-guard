@@ -19,6 +19,45 @@ BUS_FIRMS = re.compile(r"\b(bus|buses|coach|coaches|cdc|comfortdelgro|busways|tr
 NOT_BUS = re.compile(r"\b(trains?|rail|railway|trams?|light rail|metro trains|sydney trains|freight|fuel|oil|gas|"
                      r"army|defence|council works|waste|garbage|fire|ambulance|police|postal|post)\b", re.I)
 
+# the app's cities, to list the depots found near each in the build log (kept in step with CITIES in index.html)
+CITIES = [
+    ('Sydney', -33.8688, 151.2093),
+    ('Newcastle', -32.9283, 151.7817),
+    ('Central Coast', -33.4269, 151.3417),
+    ('Wollongong', -34.4278, 150.8931),
+    ('Melbourne', -37.8136, 144.9631),
+    ('Geelong', -38.1499, 144.3617),
+    ('Ballarat', -37.5622, 143.8503),
+    ('Bendigo', -36.7570, 144.2794),
+    ('Brisbane', -27.4698, 153.0251),
+    ('Gold Coast', -28.0167, 153.4000),
+    ('Sunshine Coast', -26.6500, 153.0667),
+    ('Toowoomba', -27.5606, 151.9539),
+    ('Cairns', -16.9186, 145.7781),
+    ('Townsville', -19.2590, 146.8169),
+    ('Adelaide', -34.9285, 138.6007),
+    ('Murray Bridge', -35.1197, 139.2734),
+    ('Victor Harbor', -35.5523, 138.6216),
+    ('Mount Gambier', -37.8284, 140.7807),
+    ('Whyalla', -33.0327, 137.5648),
+    ('Port Augusta', -32.4936, 137.7743),
+    ('Port Pirie', -33.1858, 138.0169),
+    ('Port Lincoln', -34.7212, 135.8580),
+    ('Perth', -31.9505, 115.8605),
+    ('Mandurah', -32.5269, 115.7217),
+    ('Bunbury', -33.3271, 115.6414),
+    ('Busselton', -33.6528, 115.3455),
+    ('Albany', -35.0228, 117.8814),
+    ('Geraldton', -28.7774, 114.6148),
+    ('Kalgoorlie', -30.7489, 121.4658),
+    ('Canberra', -35.2809, 149.1300),
+    ('Hobart', -42.8821, 147.3272),
+    ('Launceston', -41.4332, 147.1441),
+    ('Burnie', -41.0526, 145.9061),
+    ('Darwin', -12.4634, 130.8456),
+    ('Alice Springs', -23.6980, 133.8807),
+]
+
 
 def centre(geom):
     pts = []
@@ -66,10 +105,14 @@ def main(src, out):
                and abs(x["lon"] - d["lon"]) < 0.005 for x in out_list): continue
         out_list.append(d)
     with open(out, "w") as f: json.dump(out_list, f, separators=(",", ":"))
-    print(f"{len(out_list)} bus depots")
-    for d in out_list:
-        if -34.2 < d["lat"] < -33.4 and 150.5 < d["lon"] < 151.4:     # Sydney, to check in the build log
-            print(f"  {d['n']} | {d['o']} | {d['s']} | {d['lat']},{d['lon']}")
+    print(f"{len(out_list)} bus depots in Australia")
+    near = {c[0]: [] for c in CITIES}
+    for d in out_list:                           # each depot under the nearest city, if within about 70 km
+        km, c = min((math.hypot(d["lat"] - la, (d["lon"] - lo) * math.cos(math.radians(la))) * 111, n) for n, la, lo in CITIES)
+        if km <= 70: near[c].append(d)
+    for c, ds in near.items():
+        print(f"DEPOTS {c}: {len(ds)}")
+        for d in ds: print(f"  {d['n']} | {d['o']} | {d['s']} | {d['lat']},{d['lon']}")
 
 
 if __name__ == "__main__":

@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 15.2              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 15.3              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -235,9 +235,18 @@ def same_road(man, line, start=None):
     line goes on the way it was, nothing is said; where it really turns, "turn left to stay on ...".
     "Go straight onto Old Northern Road" on Old Northern Road (3577 at Dural, after a bare "go straight"
     where the road's two carriageways part): neither is said."""
-    cur, out = road_key(start), []
+    cur, out, before = road_key(start), [], set()
     for s, dr, text in man:
         mm = ONTO_RE.match(text)
+        # a nameless turn and, within 400 m, a turn back onto the road the bus was on, where the route line
+        # makes no corner at the first and goes on much the same way over both (3577 at Dural: "turn left",
+        # "turn left onto Old Northern Road", the matcher running along a lane beside the road): neither
+        if mm and out and before and road_key(mm.group(3)) & before and NAMELESS_RE.match(out[-1][2]) \
+                and s - out[-1][0] <= 400 and abs(line.turn_at(out[-1][0], 30)) < 20:
+            s1 = out[-1][0]
+            net = turn(bearing(line.at(s1 - 60), line.at(s1 - 20)), bearing(line.at(s + 20), line.at(s + 60)))
+            if abs(net) < 45:
+                out.pop(); cur = before; SAMEROAD[0] += 2; continue
         ms = re.match(r"^(go straight|continue) onto (.+?)\.?$", text)
         if mm and cur and road_key(mm.group(3)) & cur:
             net, side = line.jog(s)
@@ -249,7 +258,10 @@ def same_road(man, line, start=None):
             SAMEROAD[0] += 1; continue
         mr = ROAD_RE.search(text)
         if mr: cur = road_key(mr.group(1))
-        elif NAMELESS_RE.match(text): cur = set()
+        elif NAMELESS_RE.match(text):
+            if cur: before = cur
+            cur = set()
+        if mr: before = set()
         out.append([s, dr, text])
     return out
 SAMEROAD = [0, 0]

@@ -27,7 +27,7 @@ RBT = re.compile(r"^at the roundabout, (go straight ahead|turn (left|right)|go a
 
 def check(pts, cum, man, start=None):
     out = []
-    cur = road_key(start)
+    cur = road_key(start); before = set(); last_nameless = None
     total = cum[-1]
     def at(s):
         s = max(0, min(total, s)); lo, hi = 0, len(cum) - 1
@@ -70,9 +70,14 @@ def check(pts, cum, man, start=None):
             out.append(("same_road", s, f"{t}  [already on it]"))
         if mo and cur and road_key(mo.group(3)) & cur:
             out.append(("same_road", s, f"{t}  [already on it; line turns {round(bend(s, 60, 15))} deg]"))
+        if mo and before and road_key(mo.group(3)) & before and last_nameless is not None and s - last_nameless <= 400 \
+                and abs(bend(last_nameless, 30, 8)) < 20 and abs(turn(bearing(at(last_nameless - 60), at(last_nameless - 20)), bearing(at(s + 20), at(s + 60)))) < 45:
+            out.append(("detour", s, f"{t}  [{round(s - last_nameless)} m after a nameless turn, back onto the same road]"))
         mr = ROAD_RE.search(t)
-        if mr: cur = road_key(mr.group(1))
-        elif NAMELESS.match(t): cur = set()
+        if mr: cur = road_key(mr.group(1)); before = set(); last_nameless = None
+        elif NAMELESS.match(t):
+            if cur: before = cur
+            cur = set(); last_nameless = s
         if prev and NAMELESS.match(prev[2].strip()) and s - prev[0] <= 150 and re.match(r"^(turn|bear|keep) (left|right) onto", t) \
                 and prev[2].split()[1] == t.split()[1]:
             out.append(("split_turn", s, f"{prev[2].strip()}  +  {t}  [{round(s - prev[0])} m]"))
@@ -83,7 +88,7 @@ def check(pts, cum, man, start=None):
     res = [(kind, s, txt, at(s)) for kind, s, txt in out]
     if os.environ.get("AUDIT_DETAIL"):         # every place of these kinds, with what is said around it, for working out why
         for kind, s, txt, p in res:
-            if kind not in ("wrong_side", "uturn", "no_bend", "straight_bends", "same_road", "split_turn"): continue
+            if kind not in ("wrong_side", "uturn", "no_bend", "straight_bends", "same_road", "split_turn", "detour"): continue
             k = next(i for i, m in enumerate(man) if abs(m[0] - s) < 1e-6 or m[0] == s)
             ctx = [f"{round(m[0] - s)}m {m[2]}" for m in man[max(0, k - 2):k + 3]]
             DETAIL.append({"kind": kind, "s": round(s), "total": round(total), "text": txt, "at": [round(p[0], 5), round(p[1], 5)],
@@ -118,7 +123,8 @@ def main(data_dir, report=None):
             "close": "two directions under 25 m apart", "repeat": "same direction twice within 150 m",
             "uturn": "U-turn in the middle of a route", "straight_bends": "\"go straight\" where the route line turns",
             "same_road": "turn onto the road the bus is already on",
-            "split_turn": "one turn said twice (a nameless turning lane, then the road)"}
+            "split_turn": "one turn said twice (a nameless turning lane, then the road)",
+            "detour": "a nameless turn and a turn back onto the same road where the route goes on"}
     for kind in desc: lines.append(f"| {kind} | {len(places[kind])} | {desc[kind]} |")
     for kind in desc:
         rows = sorted(places[kind].values(), key=lambda r: (-r["routes"], r["city"], r["bus"]))

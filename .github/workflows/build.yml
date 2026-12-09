@@ -371,6 +371,12 @@ jobs:
           cat guide-report/guide-report.md >> "$GITHUB_STEP_SUMMARY"
           head -60 guide-report/guide-report.md
 
+      - name: Check "Loop back here" (round the block to the same stand) on the road map
+        if: steps.engine.outcome == 'success' && hashFiles('valhalla/tiles/**') != ''
+        continue-on-error: true
+        timeout-minutes: 10
+        run: python3 scripts/loop_check.py valhalla
+
       - name: Check the turn guidance for directions that look wrong
         if: steps.engine.outcome == 'success'
         continue-on-error: true

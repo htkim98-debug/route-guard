@@ -245,6 +245,7 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
   <div class="logs-body">
     <div id="chStops" style="display:grid;gap:12px"></div>
     <div class="row"><button class="btn" id="chAddStop">+ Add a stop on the way</button></div>
+    <button class="btn" id="chLoop" style="padding:12px;font-size:16px">↻ Loop back here (round the block to this stand)</button>
     <div id="chRecentBox" hidden style="display:grid;gap:6px">
       <span class="hint">Recent places (tap to use as the destination)</span>
       <div class="chips" id="chRecent"></div>
@@ -1521,6 +1522,8 @@ async function busRoute(stops, heading){
   const locations = stops.map((st, i) => {
     const l = {lat: +st.lat.toFixed(6), lon: +st.lon.toFixed(6)};
     if (i === 0 && heading != null && isFinite(heading)) { l.heading = Math.round((heading + 360) % 360); l.heading_tolerance = 60; }
+    if (st.heading != null && isFinite(st.heading)) { l.heading = Math.round((st.heading + 360) % 360); l.heading_tolerance = 45; }
+    if (st.via) l.type = 'through';                   // pass by, no stop and no turning back there
     return l;
   });
   const req = {locations, costing: 'bus', costing_options: {bus: size}, units: 'kilometers', language: 'en-US'};
@@ -1532,7 +1535,7 @@ async function busRoute(stops, heading){
     const legs = j.trip.legs, R = roadManeuvers(legs);
     let off = 0; const stopS = [0];                          // distance along the route of each stop
     legs.forEach(leg => { off += decodePoly6(leg.shape).length; stopS.push(R.cum[Math.min(off - 1, R.cum.length - 1)]); });
-    if (legs.length === stops.length - 1) for (let k = 1; k < stops.length - 1; k++) R.man.push({s: stopS[k], type: 'road', dir: 'straight', text: `arrive at ${stops[k].name.split(',')[0]}`});
+    if (legs.length === stops.length - 1) for (let k = 1; k < stops.length - 1; k++) if (!stops[k].via) R.man.push({s: stopS[k], type: 'road', dir: 'straight', text: `arrive at ${stops[k].name.split(',')[0]}`});
     R.man.sort((a, b) => a.s - b.s);
     const to = stops[stops.length - 1];
     return {id: 'charter-' + Date.now(), charter: true, bus: 'Charter', dest: to.name.split(',')[0], pts: R.pts, _cum: R.cum,
@@ -1590,6 +1593,57 @@ function showCharterRoute(){
   });
   setTimeout(() => { chMap.invalidateSize(); chMap.fitBounds(r.pts.concat(r.stops.map(st => [st.lat, st.lon])), {padding: [24, 24]}); }, 50);
 }
+/* Loop back here: from where the bus stands, round the block and back to the same spot facing the same
+   way (Parramatta Station stand A: the trip ends there and the next one starts there a few minutes later,
+   and the bus can't wait). Tries a few points around about, passing each without turning back, and takes
+   the shortest way that leaves forwards and comes back in the same direction. */
+function offsetPoint(lat, lon, brg, m){
+  const r = brg * Math.PI / 180;
+  return [lat + m * Math.cos(r) / 111320, lon + m * Math.sin(r) / (111320 * Math.cos(lat * Math.PI / 180))];
+}
+function standHeading(lat, lon, gpsHeading){
+  if (gpsHeading != null && isFinite(gpsHeading)) return gpsHeading;
+  const last = store.get('rg.lastHeading', null);         // the way the bus was going as it pulled in
+  if (last && Date.now() - last.t < 3 * 3600e3 && dist(lat, lon, last.lat, last.lon) < 300) return last.h;
+  return S.heading != null ? S.heading : null;
+}
+async function loopRoute(lat, lon, heading){
+  const tries = [[0, 500], [-90, 500], [90, 500], [-45, 700], [45, 700], [0, 900], [-90, 900], [90, 900]];
+  let best = null, lastErr = null;
+  for (const [db, m] of tries) {
+    const v = offsetPoint(lat, lon, heading + db, m);
+    try {
+      const r = await busRoute([{lat, lon, name: 'Here', heading},
+                                {lat: v[0], lon: v[1], name: 'Round', via: true},
+                                {lat, lon, name: 'Back here', heading}], heading);
+      if (r.road.man.some(x => /u-turn|turn around/i.test(x.text))) continue;    // no turning round on the road
+      if (r.km > 8) continue;
+      if (!best || r.km < best.km) best = r;
+    } catch (e) { lastErr = e; }
+    if (best && best.km < 1.5) break;                       // short enough: no need to ask more
+  }
+  if (!best) throw lastErr || new Error('No path');
+  best.dest = 'the stand'; best.loop = true;
+  return best;
+}
+async function planLoop(){
+  $('chLoop').disabled = true; unlockAudio();
+  try {
+    chMsg('Finding your location…');
+    let h;
+    try { h = await hereNow(); } catch (e) { chMsg('Could not get your location. Allow location for this site and try again.'); return; }
+    const heading = standHeading(h[0], h[1], h[2]);
+    if (heading == null) { chMsg('Which way the bus faces isn\'t known yet. Drive a few metres forward, then try again.'); return; }
+    chStops = [Object.assign(chNewStop(true), {lat: h[0], lon: h[1]}), {id: ++chSeq, name: 'Back here (the stand)', lat: h[0], lon: h[1], here: false}];
+    renderStops();
+    chMsg('Finding a way round and back…');
+    chRoute = await loopRoute(h[0], h[1], heading);
+    chMsg(''); showCharterRoute();
+  } catch (e) {
+    chRoute = null; $('chResult').hidden = true;
+    chMsg(netError(e) ? 'Could not get a route. Check the internet connection and try again.' : 'No way round and back found from here.');
+  } finally { $('chLoop').disabled = false; }
+}
 function startCharter(){
   if (!chRoute) return;
   saveRecent();
@@ -1623,6 +1677,7 @@ $('goCharter').addEventListener('click', openCharter);
 $('chBack').addEventListener('click', () => show('home'));
 $('chAddStop').addEventListener('click', () => { chStops.splice(chStops.length - 1, 0, chNewStop(false)); clearRoute(); renderStops(); });
 $('chPlan').addEventListener('click', planCharter);
+$('chLoop').addEventListener('click', planLoop);
 $('chStart').addEventListener('click', startCharter);
 
 /* ---------- Trip log ----------
@@ -1978,6 +2033,9 @@ function onFix(lat, lon, acc, speed, heading){
   $('spd').textContent = speed != null && isFinite(speed) ? `${Math.round(speed*3.6)} km/h` : '— km/h';
   if (heading != null && isFinite(heading) && speed > 1.5) S.heading = heading;
   else if (S.prev && dist(S.prev[0], S.prev[1], lat, lon) > 8) S.heading = bearing(S.prev[0], S.prev[1], lat, lon);
+  if (S.heading != null && (speed == null || speed > 1.5) && Date.now() - (S.headSaved || 0) > 5000) {
+    S.headSaved = Date.now(); store.set('rg.lastHeading', {lat, lon, h: S.heading, t: Date.now()});   // for "loop back here" at a stand
+  }
   if (!S.prev || dist(S.prev[0], S.prev[1], lat, lon) > 8) S.prev = [lat, lon];
 
   if (acc > MAX_ACC) {
@@ -2240,7 +2298,7 @@ $('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
 })();
 
 saveRoutes(); show(city ? 'home' : 'city');
-window.__rg = {searchDepots, loadDepots, setDepots: d => { DEPOTS = d; },  intoPlace, nearest, onFix, S, start, guide, tidyMan, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, jogAt, loadTrips, tripText, routes: () => routes, trip: () => trip };
+window.__rg = {loopRoute, planLoop, standHeading, searchDepots, loadDepots, setDepots: d => { DEPOTS = d; },  intoPlace, nearest, onFix, S, start, guide, tidyMan, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, jogAt, loadTrips, tripText, routes: () => routes, trip: () => trip };
 })();
 </script>
 </body>

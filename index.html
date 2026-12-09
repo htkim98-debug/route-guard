@@ -1396,7 +1396,7 @@ function chNewStop(here){ return {id: ++chSeq, name: here ? 'My location' : '', 
 function chLabel(i){ return i === 0 ? 'From (A)' : i === chStops.length - 1 ? 'To (B)' : `Stop ${i}`; }
 function openCharter(){
   if (!chStops.length) chStops = [chNewStop(true), chNewStop(false)];
-  show('charter'); renderStops(); renderRecent();
+  show('charter'); renderStops(); renderRecent(); loadDepots();
 }
 function placeLabel(p){
   const a = p.properties || {};
@@ -1406,7 +1406,40 @@ function placeLabel(p){
   const sub = [a.name && street ? street : '', area !== title ? area : '', a.state].filter(Boolean).join(', ');
   return {title, sub};
 }
+/* Bus depots (from OpenStreetMap, made with each build): "CDC Dural" or "Busways Blacktown" finds the
+   depot without its address. Company names also match their other names (CDC = ComfortDelGro = Hillsbus). */
+let DEPOTS = null;
+const FIRM_ALIASES = [['cdc', 'comfortdelgro', 'hillsbus', 'cdc nsw', 'cdc victoria'], ['busways'], ['transdev'],
+  ['keolis', 'keolis downer'], ['transit systems', 'ts'], ['u-go', 'ugo', 'u-go mobility'], ['state transit', 'sta'],
+  ['kinetic', 'skybus'], ['interline'], ['punchbowl'], ['forest coach', 'forest coach lines']];
+async function loadDepots(){
+  if (DEPOTS) return DEPOTS;
+  try { const r = await fetch('data/depots.json', {cache: 'no-cache'}); DEPOTS = r.ok ? await r.json() : []; }
+  catch(e) { DEPOTS = []; }
+  return DEPOTS;
+}
+function depotWords(d){
+  let t = `${d.n} ${d.o} ${d.s}`.toLowerCase();
+  for (const g of FIRM_ALIASES) if (g.some(a => new RegExp('\\b' + a.replace(/[-]/g, '\\-') + '\\b').test(t))) t += ' ' + g.join(' ');
+  return t;
+}
+function searchDepots(q){
+  if (!DEPOTS || !DEPOTS.length) return [];
+  const words = q.toLowerCase().replace(/\bdepot\b/g, ' ').split(/[^a-z0-9-]+/).filter(Boolean);
+  if (!words.length) return [];
+  const c = city || {lat: -33.87, lon: 151.21};
+  return DEPOTS.filter(d => { const t = depotWords(d); return words.every(w => new RegExp('\\b' + w.replace(/-/g, '\\-')).test(t)); })
+    .map(d => ({title: /depot/i.test(d.n) ? d.n : `${d.n} depot`, sub: [d.o, d.s, 'bus depot'].filter(Boolean).join(', '),
+                lat: d.lat, lon: d.lon, far: Math.hypot(d.lat - c.lat, (d.lon - c.lon) * 0.83)}))
+    .sort((a, b) => a.far - b.far).slice(0, 4);
+}
 async function searchPlaces(q){
+  const own = searchDepots(q);
+  let rest = [];
+  try { rest = await searchPlacesOnline(q); } catch(e) { if (!own.length) throw e; }
+  return own.concat(rest.filter(p => !own.some(o => Math.abs(o.lat - p.lat) < 0.003 && Math.abs(o.lon - p.lon) < 0.004))).slice(0, 8);
+}
+async function searchPlacesOnline(q){
   const c = city || {lat: -33.87, lon: 151.21};
   const url = `${GEO_URL}?q=${encodeURIComponent(q)}&limit=6&lang=en&bbox=${AU_BBOX}&lat=${c.lat}&lon=${c.lon}`;
   const res = await fetch(url); if (!res.ok) throw new Error('search ' + res.status);
@@ -1420,7 +1453,7 @@ function renderStops(){
     const lab = document.createElement('label'); lab.textContent = chLabel(i); lab.htmlFor = 'chIn' + st.id;
     const line = document.createElement('div'); line.className = 'line';
     const inp = document.createElement('input'); inp.type = 'text'; inp.id = 'chIn' + st.id; inp.autocomplete = 'off'; inp.value = st.name;
-    inp.placeholder = i === 0 ? 'Place, address or my location' : 'Place or address, e.g. Accor Stadium';
+    inp.placeholder = i === 0 ? 'Place, address, depot or my location' : 'Place, address or depot, e.g. CDC Dural';
     line.appendChild(inp);
     if (i === 0) {
       const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'My location';
@@ -2207,7 +2240,7 @@ $('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
 })();
 
 saveRoutes(); show(city ? 'home' : 'city');
-window.__rg = { intoPlace, nearest, onFix, S, start, guide, tidyMan, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, jogAt, loadTrips, tripText, routes: () => routes, trip: () => trip };
+window.__rg = {searchDepots, loadDepots, setDepots: d => { DEPOTS = d; },  intoPlace, nearest, onFix, S, start, guide, tidyMan, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, jogAt, loadTrips, tripText, routes: () => routes, trip: () => trip };
 })();
 </script>
 </body>

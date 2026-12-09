@@ -267,6 +267,43 @@ jobs:
           echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
           echo "month=$(date -u +%Y-%m)" >> "$GITHUB_OUTPUT"
 
+      # ---- Bus depots, so a charter driver can type "CDC Dural" instead of an address (from OpenStreetMap,
+      # ---- once a week; the last list is kept if this week's can't be made)
+      - name: Restore the bus depot list
+        id: depots
+        uses: actions/cache/restore@v4
+        with:
+          path: depots.json
+          key: depots-v1-${{ steps.when.outputs.week }}
+          restore-keys: depots-v1-
+
+      - name: Bus depots from OpenStreetMap
+        if: steps.depots.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: |
+          set -e
+          sudo apt-get install -y -qq osmium-tool > /dev/null
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 30 -o dep-au.osm.pbf https://download.geofabrik.de/australia-oceania/australia-latest.osm.pbf \
+            || curl -fsSL --retry 4 --retry-all-errors --retry-delay 30 -o dep-au.osm.pbf https://download.openstreetmap.fr/extracts/oceania/australia-latest.osm.pbf
+          osmium tags-filter dep-au.osm.pbf nwr/amenity=bus_depot,bus_station nwr/landuse=depot,industrial,commercial \
+            nwr/building=depot,transportation,industrial,warehouse nwr/industrial=depot,bus_depot nwr/depot -o dep.osm.pbf
+          rm dep-au.osm.pbf
+          osmium export dep.osm.pbf -f geojsonseq -o dep.geojsonseq
+          python3 scripts/build_depots.py dep.geojsonseq depots.new.json
+          mv depots.new.json depots.json
+          rm -f dep.osm.pbf dep.geojsonseq
+
+      - name: Keep this week's bus depot list
+        if: steps.depots.outputs.cache-hit != 'true' && hashFiles('depots.json') != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: depots.json
+          key: depots-v1-${{ steps.when.outputs.week }}
+
+      - name: Add the bus depot list to the app
+        run: if [ -f depots.json ]; then cp depots.json site/data/depots.json; echo "$(python3 -c 'import json;print(len(json.load(open("depots.json"))))') bus depots"; fi
+
       - name: Install the road map engine (Valhalla)
         id: engine
         continue-on-error: true

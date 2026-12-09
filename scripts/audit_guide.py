@@ -12,18 +12,21 @@ Checks (each place is counted once, however many routes and directions pass it):
   close        two directions under 25 m apart (said as one, or one is lost)
   repeat       the same direction twice within 150 m
   uturn        "make a U-turn" in the middle of a route
+  straight_bends  "go straight" where the route line turns
+  same_road    "turn onto X" while the bus is already on X
 """
 import collections, glob, json, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from build_guide import decode, cum_dist, bearing, turn, ORDINAL, seg_len  # noqa: E402
+from build_guide import decode, cum_dist, bearing, turn, ORDINAL, seg_len, ONTO_RE, ROAD_RE, road_key  # noqa: E402
 
 DETAIL = []
 NAMELESS = re.compile(r"^(turn|bear|keep) (left|right)$|^make a u-turn$", re.I)
 RBT = re.compile(r"^at the roundabout, (go straight ahead|turn (left|right)|go all the way around), (\w+) exit")
 
 
-def check(pts, cum, man):
+def check(pts, cum, man, start=None):
     out = []
+    cur = road_key(start)
     total = cum[-1]
     def at(s):
         s = max(0, min(total, s)); lo, hi = 0, len(cum) - 1
@@ -60,6 +63,12 @@ def check(pts, cum, man):
                 out.append(("straight_bends", s, f"{t}  [line turns {round(b2)} deg]"))
         if NAMELESS.match(t) and 300 < s < total - 300: out.append(("nameless", s, t))
         if t.lower().startswith("make a u-turn") and 300 < s < total - 300: out.append(("uturn", s, t))
+        mo = ONTO_RE.match(t)
+        if mo and cur and road_key(mo.group(3)) & cur:
+            out.append(("same_road", s, f"{t}  [already on it; line turns {round(bend(s, 60, 15))} deg]"))
+        mr = ROAD_RE.search(t)
+        if mr: cur = road_key(mr.group(1))
+        elif NAMELESS.match(t): cur = set()
         if prev:
             if s - prev[0] < 25: out.append(("close", s, f"{prev[2]}  +  {t}  [{round(s - prev[0])} m]"))
             elif s - prev[0] < 150 and prev[2].strip() == t: out.append(("repeat", s, f"{t}  [{round(s - prev[0])} m apart]"))
@@ -67,7 +76,7 @@ def check(pts, cum, man):
     res = [(kind, s, txt, at(s)) for kind, s, txt in out]
     if os.environ.get("AUDIT_DETAIL"):         # every place of these kinds, with what is said around it, for working out why
         for kind, s, txt, p in res:
-            if kind not in ("wrong_side", "uturn", "no_bend", "straight_bends"): continue
+            if kind not in ("wrong_side", "uturn", "no_bend", "straight_bends", "same_road"): continue
             k = next(i for i, m in enumerate(man) if abs(m[0] - s) < 1e-6 or m[0] == s)
             ctx = [f"{round(m[0] - s)}m {m[2]}" for m in man[max(0, k - 2):k + 3]]
             DETAIL.append({"kind": kind, "s": round(s), "total": round(total), "text": txt, "at": [round(p[0], 5), round(p[1], 5)],
@@ -87,7 +96,7 @@ def main(data_dir, report=None):
             n_dirs += 1; n_man += len(g["man"])
             pts = decode(v["poly"]); cum = cum_dist(pts)
             n0 = len(DETAIL)
-            found = check(pts, cum, g["man"])
+            found = check(pts, cum, g["man"], g.get("start"))
             for x in DETAIL[n0:]: x.update(city=d["city"], bus=d["bus"], to=v["headsign"])
             for kind, s, txt, p in found:
                 key = (round(p[0], 4), round(p[1], 4))
@@ -100,7 +109,8 @@ def main(data_dir, report=None):
     desc = {"rbt_exit": "roundabout exit number doesn't fit the turn", "wrong_side": "left/right opposite to the route line",
             "no_bend": "turn where the route line hardly bends", "nameless": "turn with no road name",
             "close": "two directions under 25 m apart", "repeat": "same direction twice within 150 m",
-            "uturn": "U-turn in the middle of a route", "straight_bends": "\"go straight\" where the route line turns"}
+            "uturn": "U-turn in the middle of a route", "straight_bends": "\"go straight\" where the route line turns",
+            "same_road": "turn onto the road the bus is already on"}
     for kind in desc: lines.append(f"| {kind} | {len(places[kind])} | {desc[kind]} |")
     for kind in desc:
         rows = sorted(places[kind].values(), key=lambda r: (-r["routes"], r["city"], r["bus"]))

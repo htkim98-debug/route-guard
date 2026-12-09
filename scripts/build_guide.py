@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 14.2              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 14.3              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -219,7 +219,31 @@ MERGED = [0]
 
 NAMELESS_RE = re.compile(r"^(turn|bear|keep) (left|right)$")
 
-def tidy_final(man, pts):
+ONTO_RE = re.compile(r"^(turn|bear|keep|make a sharp) (left|right) onto (.+)$")
+ROAD_RE = re.compile(r"\b(?:onto|to stay on|continue on|on) (.+?)\.?$")
+
+def road_key(name):
+    return {x.strip().lower() for x in (name or "").split("/") if x.strip()}
+
+def same_road(man, line, start=None):
+    """"Turn left onto Old Northern Road" while the bus is already on Old Northern Road (3576 at Glenorie:
+    the matcher ran along a service lane beside the road, named the same, and back out): where the route
+    line goes on the way it was, nothing is said; where it really turns, "turn left to stay on ..." """
+    cur, out = road_key(start), []
+    for s, dr, text in man:
+        mm = ONTO_RE.match(text)
+        if mm and cur and road_key(mm.group(3)) & cur:
+            net, side = line.jog(s)
+            if abs(net) < 30 and side < 40: SAMEROAD[0] += 1; continue
+            text = f"{mm.group(1)} {mm.group(2)} to stay on {mm.group(3)}"; SAMEROAD[1] += 1
+        mr = ROAD_RE.search(text)
+        if mr: cur = road_key(mr.group(1))
+        elif NAMELESS_RE.match(text): cur = set()
+        out.append([s, dr, text])
+    return out
+SAMEROAD = [0, 0]
+
+def tidy_final(man, pts, start=None):
     """Clean-ups found by the automatic check of all the directions (scripts/audit_guide.py):
     - "go all the way around, first exit": a turning circle at the end of a road; the exit adds nothing
     - two directions under 25 m apart saying the same turn (one without the road name, or two
@@ -257,7 +281,7 @@ def tidy_final(man, pts):
             if same_way and NAMELESS_RE.match(p[2]): out[-1] = m; TIDIED[0] += 1; continue
             if p[2].startswith("go straight") and text.startswith("go straight"): out[-1] = m; TIDIED[0] += 1; continue
         out.append(m)
-    return out
+    return same_road(out, line, start)
 TIDIED = [0]
 FLIPPED = [0]
 
@@ -668,7 +692,7 @@ def guide_route_1(item):
         man = [m for m in man if not (c - L - 10 <= m[0] <= c + L + 10 and "roundabout" not in m[2])]
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
-    man = tidy_final(man, pts)
+    man = tidy_final(man, pts, first.get("start"))
     return rid, {"v": CACHE_V, "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
                  "sec": round(time.time() - t0, 2)}
 

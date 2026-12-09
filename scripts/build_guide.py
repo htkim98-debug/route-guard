@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 14.3              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 14.4              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -243,6 +243,41 @@ def same_road(man, line, start=None):
     return out
 SAMEROAD = [0, 0]
 
+SIDE_RE = re.compile(r"^(turn|bear|keep|make a sharp) (left|right)\b")
+
+def collapse_links(man, line, start=None):
+    """One turn said as several: the matcher goes through a turning lane or slip lane drawn on the map as
+    its own short road with no name, so "turn right" and 80 m on "turn right onto Galston Road" (3576 at
+    Round Corner, where the right-turn lane is drawn), or "bear left", "turn left onto Old Northern Road"
+    (the road the bus is on) and "turn left onto Cairnes Road" (Glenorie). Where every step but the last
+    is nameless or back onto the road the bus is on, all turn the same way within 150 m, and the route
+    line turns that way less than 150 degrees in all, it is said once: "turn right onto Galston Road"."""
+    out, cur, i = [], road_key(start), 0
+    while i < len(man):
+        s0, dr0, t0 = man[i]
+        m0 = SIDE_RE.match(t0)
+        if m0 and (NAMELESS_RE.match(t0) or (ONTO_RE.match(t0) and road_key(ONTO_RE.match(t0).group(3)) & cur)):
+            side, j = m0.group(2), i + 1
+            while j < len(man) and man[j][0] - s0 <= 150:
+                mj = SIDE_RE.match(man[j][2])
+                if not mj or mj.group(2) != side: j = len(man); break
+                oj = ONTO_RE.match(man[j][2])
+                if oj and not road_key(oj.group(3)) & cur: break          # the road the turn ends on
+                if not (NAMELESS_RE.match(man[j][2]) or oj): j = len(man); break
+                j += 1
+            if j < len(man) and man[j][0] - s0 <= 150:
+                s1 = man[j][0]
+                net = turn(bearing(line.at(s0 - 60), line.at(s0 - 20)), bearing(line.at(s1 + 20), line.at(s1 + 60)))
+                if abs(net) < 150 and (abs(net) < 20 or (net > 0) == (side == "right") or seg_len(line.cum, s0) > 40):
+                    name = ONTO_RE.match(man[j][2]).group(3)
+                    out.append([s0, side[0], f"turn {side} onto {name}"]); cur = road_key(name)
+                    LINKS[0] += j - i; i = j + 1; continue
+        mr = ROAD_RE.search(t0)
+        if mr: cur = road_key(mr.group(1))
+        out.append(man[i]); i += 1
+    return out
+LINKS = [0]
+
 def tidy_final(man, pts, start=None):
     """Clean-ups found by the automatic check of all the directions (scripts/audit_guide.py):
     - "go all the way around, first exit": a turning circle at the end of a road; the exit adds nothing
@@ -281,7 +316,7 @@ def tidy_final(man, pts, start=None):
             if same_way and NAMELESS_RE.match(p[2]): out[-1] = m; TIDIED[0] += 1; continue
             if p[2].startswith("go straight") and text.startswith("go straight"): out[-1] = m; TIDIED[0] += 1; continue
         out.append(m)
-    return same_road(out, line, start)
+    return same_road(collapse_links(out, line, start), line, start)
 TIDIED = [0]
 FLIPPED = [0]
 

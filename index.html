@@ -2073,6 +2073,9 @@ function onFix(lat, lon, acc, speed, heading){
 function startTurn(lat, lon, speed){
   const r = S.route || (S.cands && S.cands.length === 1 ? S.cands[0] : null), g = r && r.guide;
   if (!g || !g.start || S.startTurnDone || !r.pts || r.pts.length < 2) return;
+  // the road map's own first direction already says this turn at the stand (3577: "turn right onto Cobah
+  // Road" was said twice, once early while the bus edged forward in the stand)
+  if (g.man && g.man.length && g.man[0][0] < 60 && /^(turn|bear|keep) /i.test(g.man[0][2])) { S.startTurnDone = true; return; }
   const p0 = r.pts[0], d0 = dist(lat, lon, p0[0], p0[1]);
   if (speed != null && speed < 1) { if (d0 < 200) S.stillFixes = (S.stillFixes || 0) + 1; return; }
   if ((S.stillFixes || 0) < 4 || speed == null || speed < 2 || S.heading == null) return;

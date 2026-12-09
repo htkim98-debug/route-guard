@@ -65,6 +65,9 @@ def check(pts, cum, man, start=None):
         if NAMELESS.match(t) and 300 < s < total - 300: out.append(("nameless", s, t))
         if t.lower().startswith("make a u-turn") and 300 < s < total - 300: out.append(("uturn", s, t))
         mo = ONTO_RE.match(t)
+        mo2 = re.match(r"^(go straight|continue) onto (.+?)\.?$", t)
+        if mo2 and cur and road_key(mo2.group(2)) & cur and abs(bend(s, 40, 10)) < 45:
+            out.append(("same_road", s, f"{t}  [already on it]"))
         if mo and cur and road_key(mo.group(3)) & cur:
             out.append(("same_road", s, f"{t}  [already on it; line turns {round(bend(s, 60, 15))} deg]"))
         mr = ROAD_RE.search(t)

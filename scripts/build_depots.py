@@ -15,9 +15,11 @@ BUS_FIRMS = re.compile(r"\b(bus|buses|coach|coaches|cdc|comfortdelgro|busways|tr
                        r"hillsbus|forest coach|interline|punchbowl bus|u-go mobility|state transit|kinetic|skybus|"
                        r"ventura|dysons|cdc victoria|surfside|sunbus|translink|transperth|path transit|swan transit|"
                        r"adelaide metro|torrens transit|southlink|metro tasmania|redline|tassielink|action buses|transport canberra|"
-                       r"red bus|premier motor|newcastle transport|busabout)\b", re.I)
+                       r"red bus|premier motor|newcastle transport|busabout|buslines?|bus lines|buslink|coachlines|transit)\b", re.I)
 NOT_BUS = re.compile(r"\b(trains?|rail|railway|trams?|light rail|metro trains|sydney trains|freight|fuel|oil|gas|"
-                     r"army|defence|council works|waste|garbage|fire|ambulance|police|postal|post)\b", re.I)
+                     r"army|defence|council|shire|city of|government|works|waste|garbage|fire|ambulance|police|postal|post|"
+                     r"nbn|energy|energex|powercor|power|water|seqwater|parks|wildlife|supply|track|boat|europcar|roadtek|"
+                     r"maintenance|defunct|former)\b", re.I)
 
 # the app's cities, to list the depots found near each in the build log (kept in step with CITIES in index.html)
 CITIES = [
@@ -74,12 +76,15 @@ def keep(t):
     name = t.get("name") or ""
     who = " ".join(t.get(k, "") for k in ("operator", "brand", "owner"))
     if not name and not who: return False
-    tagged = (t.get("amenity") == "bus_depot" or t.get("landuse") == "depot" or t.get("building") == "depot"
-              or t.get("industrial") in ("depot", "bus_depot") or t.get("depot") == "bus")
     text = f"{name} {who}"
-    if t.get("railway") or (NOT_BUS.search(text) and not re.search(r"\bbus", text, re.I)): return False
-    if tagged: return bool(BUS_FIRMS.search(text) or re.search(r"\bdepot\b", name, re.I)) or t.get("depot") == "bus"
-    return bool(re.search(r"\b(depot|garage)\b", name, re.I) and BUS_FIRMS.search(text))
+    # not a bus depot: a council, power, water, phone or train depot, or one the map says has closed
+    if t.get("railway") or NOT_BUS.search(text): return False
+    # tagged as a bus depot outright, or named for buses or a bus company: kept; a depot or industrial
+    # site with no sign of buses (most council and utility depots): left out
+    if t.get("amenity") == "bus_depot" or t.get("depot") == "bus": return True
+    tagged = t.get("landuse") == "depot" or t.get("building") == "depot" or t.get("industrial") in ("depot", "bus_depot")
+    if tagged: return bool(BUS_FIRMS.search(text))
+    return bool(re.search(r"\b(depot|garage|layover|stabling)\b", name, re.I) and BUS_FIRMS.search(text))
 
 
 def main(src, out):
@@ -94,7 +99,9 @@ def main(src, out):
             if not keep(t) or not ft.get("geometry"): continue
             c = centre(ft["geometry"])
             if not c: continue
-            name = t.get("name") or f"{t.get('operator') or t.get('brand')} depot"
+            who = t.get("operator") or t.get("brand")
+            name = t.get("name") or (f"{who} depot" if who else "")
+            if not name: continue
             found.append({"n": name, "o": t.get("operator") or t.get("brand") or "",
                           "s": t.get("addr:suburb") or t.get("addr:city") or "",
                           "lat": round(c[0], 6), "lon": round(c[1], 6)})

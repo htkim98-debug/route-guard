@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 15.1              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 15.2              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -529,6 +529,7 @@ def fork_turns(rp, loose=False, debug=False):
                 # (590 at Wahroonga: "keep right to stay on Pacific Highway" was said where the bus keeps right
                 # onto Pennant Hills Road, the two sharing the A28 number)
                 nxt = later_name(edges, k + 1, e.get("names") or [])
+                if debug: print("FORKNAMES " + json.dumps([(g.get("names"), round(g.get("length", 0) or 0, 3)) for g in edges[k + 1:k + 10]]) + f" -> {nxt}", flush=True)
                 if nxt: name, stay = nxt, False
             side = "left" if dr == "l" else "right"
             text = f"keep {side} to stay on {name}" if stay else f"keep {side} onto {name}" if name else f"keep {side}"
@@ -538,27 +539,30 @@ def fork_turns(rp, loose=False, debug=False):
             out.append((bi, dr, text, round(d_o), round(d_x))); break
     return out, rbts
 
+REF_RE = re.compile(r"[A-Za-z]{0,2}\d+[A-Za-z]?")
+
 def later_name(edges, k, names, within=0.4, lasting=0.2):
     """The new name of the road from edges[k] on, if it changes (by name, not route number) within
-    `within` km and the new name then lasts `lasting` km; else None."""
-    have, run, new, run_new = road_key("/".join(names)), 0.0, None, 0.0
+    `within` km and the new name then lasts `lasting` km; else None. Pieces with no name or only a route
+    number (junction links) count as part of whichever road they lie on."""
+    have = {n.lower() for n in names if not REF_RE.fullmatch(n)}
+    if not have: return None
+    run, new, run_new = 0.0, None, 0.0
     for f in edges[k:]:
-        fn = f.get("names") or []
-        key = road_key("/".join(fn))
+        if f.get("roundabout"): break
+        real = {n.lower() for n in (f.get("names") or []) if not REF_RE.fullmatch(n)}
+        L = f.get("length", 0) or 0
         if new is None:
-            if f.get("roundabout"): return None
-            if fn and not (key & have):
-                new, run_new = fn[0] if not re.fullmatch(r"[A-Za-z]{0,2}\d+[A-Za-z]?", fn[0]) else next(
-                    (n for n in fn if not re.fullmatch(r"[A-Za-z]{0,2}\d+[A-Za-z]?", n)), fn[0]), f.get("length", 0)
-                newkey = key
+            if real and not (real & have):
+                new = next(n for n in f["names"] if not REF_RE.fullmatch(n)); newkey = real; run_new = L
             else:
-                run += f.get("length", 0)
+                run += L
                 if run > within: return None
         else:
-            if not (key & newkey): break
-            run_new += f.get("length", 0)
+            if real and not (real & newkey): break
+            run_new += L
         if new and run_new >= lasting: return new
-    return new if new and run_new >= lasting else None
+    return None
 
 DUMP = set()             # route shapes whose raw road-map match is printed (SHOW_BUS), to replay the turn logic offline
 

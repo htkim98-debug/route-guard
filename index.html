@@ -63,6 +63,9 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
 .dirpanel{display:grid;gap:10px}
 .dirpanel h2{margin:0;font-size:30px}
 .dirlist{display:grid;gap:10px}
+.dirrow{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:stretch}
+.mapbtn{border:2px solid var(--line);background:var(--panel);color:var(--ink);border-radius:12px;padding:0 14px;font-weight:700;font-size:15px;cursor:pointer;min-width:72px}
+#pvMap{height:52vh;min-height:260px;border-radius:12px;border:1px solid var(--line)}
 .dirbtn{display:grid;gap:2px;text-align:left;border:2px solid var(--line);background:var(--panel);color:var(--ink);border-radius:12px;padding:14px 16px;cursor:pointer}
 .dirbtn:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .dirbtn b{font-family:var(--display);font-size:21px;line-height:1.2}
@@ -262,6 +265,19 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
   </div>
 </section>
 
+<!-- ROUTE MAP: a bus route's direction on the map before driving it -->
+<section id="preview" hidden>
+  <header><h1>Route map</h1><small id="pvSub"></small><button class="btn" id="pvBack">Back</button></header>
+  <div class="logs-body">
+    <h2 id="pvTitle" style="margin:0"></h2>
+    <p id="pvSummary" class="hint" style="font-size:15px"></p>
+    <div id="pvMap"></div>
+    <p class="hint">A: where the trip starts. B: where it ends.</p>
+    <button class="btn go" id="pvStart">Start this direction</button>
+    <details id="pvTurnsBox"><summary style="cursor:pointer;font-weight:600">Turn list</summary><ol class="turnlist" id="pvTurns"></ol></details>
+  </div>
+</section>
+
 <!-- TRIP LOG: what the app said and where, for checking a trip afterwards -->
 <section id="logs" hidden>
   <header><h1>Trip log</h1><small id="logsSub">Saved on this phone</small><button class="btn" id="logsBack">Done</button></header>
@@ -404,7 +420,7 @@ function routeAligned(pts, lat, lon, heading, thr){
 /* ---------- Screens ---------- */
 let map = null, routeLine, editLine;
 function show(name){
-  ['city','home','routes','drive','logs','charter'].forEach(s => $(s).hidden = s !== name);
+  ['city','home','routes','drive','logs','charter','preview'].forEach(s => $(s).hidden = s !== name);
   if (name === 'routes') { initMap(); fillSelect(); setTimeout(() => map && map.invalidateSize(), 50); showSelected(); }
   if (name === 'home') { renderChips(); $('cityChip').textContent = city.name + ' ▾'; }
   if (name === 'city') renderCities();
@@ -577,7 +593,11 @@ async function findRoute(mode){
     if (r.src === 'official' && (r.school || !r.main)) {
       const tg = document.createElement('span'); tg.className = 'tag'; tg.textContent = r.school ? 'School bus' : 'Short / variant trip'; b.append(tg);
     }
-    b.append(sub); b.addEventListener('click', () => start(bus, findMode === 'sim', all, r)); list.appendChild(b);
+    b.append(sub); b.addEventListener('click', () => start(bus, findMode === 'sim', all, r));
+    const m = document.createElement('button'); m.className = 'mapbtn'; m.textContent = 'Map';
+    m.setAttribute('aria-label', `Show bus ${bus} to ${r.dest.replace(/^To\s+/i, '')} on the map`);
+    m.addEventListener('click', () => showPreview(bus, all, r));
+    const row = document.createElement('div'); row.className = 'dirrow'; row.append(b, m); list.appendChild(row);
   });
   $('btnAuto').hidden = all.length < 2;
   $('busPanel').hidden = true; $('dirPanel').hidden = false;
@@ -585,13 +605,49 @@ async function findRoute(mode){
 $('btnAuto').addEventListener('click', () => start(normBus($('busIn').value), findMode === 'sim', found, null));
 $('btnBack').addEventListener('click', () => { resetHome(); setMsg(''); });
 
+/* ---------- Route map: one direction of a bus route on the map before driving it ---------- */
+// the route drawn see-through in purple (a colour the street map doesn't use for roads), so the street
+// names printed on the map show through it
+const ROUTE_LINE = {color: '#7b1fa2', weight: 7, opacity: .45};
+const OSM_TILES = 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
+let pvMap = null, pvLayer = null, pvGo = null;
+function endPin(ll, i){
+  const txt = i === 0 ? 'A' : 'B';
+  return L.marker(ll, {icon: L.divIcon({className: '', iconSize: [34, 34], iconAnchor: [17, 17],
+    html: `<span class="pin" style="background:${i === 0 ? '#13804a' : '#c62828'}">${txt}</span>`}), title: i === 0 ? 'Start' : 'End', alt: i === 0 ? 'Start' : 'End'});
+}
+function showPreview(bus, all, r){
+  pvGo = () => start(bus, findMode === 'sim', all, r);
+  const dest = r.dest.replace(/^To\s+/i, '');
+  $('pvTitle').textContent = `Bus ${bus} to ${dest}`;
+  $('pvSub').textContent = r.school ? 'School bus' : (r.desc || '');
+  const man = (r.guide && r.guide.man) || [];
+  $('pvSummary').textContent = [(routeLen(r.pts) / 1000).toFixed(1) + ' km', man.length ? `${man.length} turn${man.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
+  const ol = $('pvTurns'); ol.innerHTML = '';
+  man.forEach(([sm, , text]) => {
+    const li = document.createElement('li'); li.textContent = cap(text) + ' ';
+    const sp = document.createElement('span'); sp.textContent = `(${(sm / 1000).toFixed(1)} km)`; li.appendChild(sp); ol.appendChild(li);
+  });
+  $('pvTurnsBox').hidden = !man.length;
+  show('preview');
+  if (!window.L) return;
+  if (!pvMap) { pvMap = L.map('pvMap'); L.tileLayer(OSM_TILES, {maxZoom: 19, attribution: '© OpenStreetMap'}).addTo(pvMap); }
+  if (pvLayer) pvLayer.remove();
+  pvLayer = L.layerGroup().addTo(pvMap);
+  L.polyline(r.pts, ROUTE_LINE).addTo(pvLayer);
+  endPin(r.pts[0], 0).addTo(pvLayer); endPin(r.pts[r.pts.length - 1], 1).addTo(pvLayer);
+  setTimeout(() => { pvMap.invalidateSize(); pvMap.fitBounds(r.pts, {padding: [24, 24]}); }, 50);
+}
+$('pvBack').addEventListener('click', () => show('home'));
+$('pvStart').addEventListener('click', () => pvGo && pvGo());
+
 /* ---------- Routes editor ---------- */
 let editPts = null, addReverse = false;
 function initMap(){
   if (map || !window.L) return;
   map = L.map('map').setView([city.lat, city.lon], 13);
   L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom:19, attribution:'© OpenStreetMap'}).addTo(map);
-  routeLine = L.polyline([], {color:'#0a6ebd', weight:6, opacity:.85}).addTo(map);
+  routeLine = L.polyline([], ROUTE_LINE).addTo(map);
   editLine = L.polyline([], {color:'#b26a00', weight:5, dashArray:'8 6'}).addTo(map);
   map.on('click', e => { if (!editPts) return; editPts.push([+e.latlng.lat.toFixed(6), +e.latlng.lng.toFixed(6)]); editLine.setLatLngs(editPts); });
   fillSelect();
@@ -1579,7 +1635,7 @@ function showCharterRoute(){
   if (!chMap) { chMap = L.map('chMap'); L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {maxZoom: 19, attribution: '© OpenStreetMap'}).addTo(chMap); }
   if (chLayer) chLayer.remove();
   chLayer = L.layerGroup().addTo(chMap);
-  L.polyline(r.pts, {color: '#0a6ebd', weight: 6, opacity: .85}).addTo(chLayer);
+  L.polyline(r.pts, ROUTE_LINE).addTo(chLayer);
   r.stops.forEach((st, i) => {
     const last = i === r.stops.length - 1, txt = i === 0 ? 'A' : last ? 'B' : String(i);
     const icon = L.divIcon({className: '', iconSize: [34, 34], iconAnchor: [17, 17],
@@ -1770,7 +1826,7 @@ function openLog(t){
   if (logLayer) logLayer.remove();
   logLayer = L.layerGroup().addTo(logMap);
   const line = t.tr.map(p => [p[0], p[1]]);
-  if (line.length) L.polyline(line, {color: '#0a6ebd', weight: 5, opacity: .8}).addTo(logLayer);
+  if (line.length) L.polyline(line, ROUTE_LINE).addTo(logLayer);
   t.ev.forEach(e => {
     if (e.la == null || !['voice', 'off', 'on', 'detour', 'end'].includes(e.k)) return;
     const color = e.k === 'off' ? '#c62828' : e.k === 'on' ? '#13804a' : '#b26a00';

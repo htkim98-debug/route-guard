@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 15.7              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 15.8              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -315,7 +315,10 @@ def tidy_final(man, pts, start=None):
         # closely enough to tell, and no other direction near to make it a pair of turns: the bus goes the
         # way of the line, so the turn is said that way
         mm = re.match(r"^turn (left|right)\b", text)
-        if mm and seg_len(line.cum, s) <= 40 and not any(0 < abs(x[0] - s) <= 60 for x in man):
+        # Not in the first 60 m: a route line often starts at the stop pole with a short stub drawn back
+        # from it, which looks like a sharp turn (2121 leaving the Lake Haven bus interchange: "turn right
+        # to stay on Lake Haven Shopping Bus Interchange" was said "turn left")
+        if mm and s >= 60 and seg_len(line.cum, s) <= 40 and not any(0 < abs(x[0] - s) <= 60 for x in man):
             b1, b2 = line.turn_at(s, 30), line.turn_at(s, 60)
             if b1 * b2 > 0 and 45 <= min(abs(b1), abs(b2)) and max(abs(b1), abs(b2)) <= 160 and (b1 > 0) != (mm.group(1) == "right"):
                 side = "right" if b1 > 0 else "left"

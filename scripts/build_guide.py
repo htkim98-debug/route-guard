@@ -1061,7 +1061,18 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     for x in uniq[:150]: print(f"  RENAMEDFORK {x}")
     uniq = sorted({x for c in keep.values() for x in c.get("fl", [])})
     print(f"turns said the other way round (route line turns the other way): {len(uniq)} places")
-    for x in uniq[:400]: print(f"  FLIP {x}")
+    for x in uniq[:400]:
+        print(f"  FLIP {x}")
+        # which buses, and the directions either side, to check the turn against the timetable route
+        side = re.search(r" -> (left|right) \(", x).group(1)
+        orig = re.match(r"^\S+ (.+) -> (?:left|right) \(", x).group(1)
+        said = re.sub(r"^turn (left|right)", f"turn {side}", orig)
+        for k, c in keep.items():
+            if x not in c.get("fl", []): continue
+            buses = sorted({f"{city} {bus} to {hs}" for _, city, bus, hs in where.get(k, [])})
+            i = next((i for i, m in enumerate(c["man"]) if m[2] == said), None)
+            ctx = [f"{m[0]/1000:.2f} km {m[2]}" for m in c["man"][max(0, i - 2):i + 3]] if i is not None else []
+            print(f"    FLIPBUS {'; '.join(buses[:6])} | {k} | " + " / ".join(ctx))
     uniq = sorted({x for c in keep.values() for x in c.get("le", [])})
     print(f"turns out of a service lane onto the main road of the same name: {len(uniq)} places")
     for x in uniq[:300]: print(f"  LANEEXIT {x}")

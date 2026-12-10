@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 15.8              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 15.9              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -309,6 +309,7 @@ def tidy_final(man, pts, start=None):
     - "turn right to take the ramp" where the route hardly bends: "keep right to take the ramp" """
     line = Line(pts); out = []
     man = drop_spurs(man, line)
+    man = drop_lane_keeps(man, line)
     for k, m in enumerate(man):
         s, dr, text = m[0], m[1], m[2]
         # "turn left" where the route line plainly turns right (or the other way round), on a line drawn
@@ -356,6 +357,24 @@ TIDIED = [0]
 FLIPPED = [0]
 LANES = [0]
 FLIPS = []               # turns said the other way round because the route line turns that way (for the log)
+
+KEEP_GAP = 150           # a "keep left/right to stay on" this close before a real turn is left out
+
+def drop_lane_keeps(man, line):
+    """A "keep left/right to stay on X" just before a real turn: the road map saying which way past a
+    lane that splits off, where the bus turns at the junction just after anyway (660 on Showground Road:
+    "keep right to stay on Showground Road, then turn left onto Pennant Street", where the bus is in the
+    left lanes to turn left). It only muddles the turn, so only the turn is said."""
+    out = []
+    for i, m in enumerate(man):
+        nx = man[i + 1] if i + 1 < len(man) else None
+        if (nx and re.match(r"^keep (left|right) to stay on ", m[2], re.I) and 0 <= nx[0] - m[0] <= KEEP_GAP
+                and re.match(r"^(turn|bear|make a sharp) (left|right)\b", nx[2], re.I)):
+            p0 = line.at(m[0]); KEEPDROPS.append(f"{p0[0]:.5f},{p0[1]:.5f} {m[2]} -> {nx[2]} ({round(nx[0] - m[0])} m)")
+            continue
+        out.append(m)
+    return out
+KEEPDROPS = []           # "keep ... to stay on" left out before a turn (for the log)
 
 def drop_spurs(man, line):
     """The matcher going a few metres into a side street and turning back out ("turn left onto Amber Way",
@@ -677,7 +696,7 @@ def guide_route_1(item):
     """Turn list for one route shape: [[s, dir, text], ...] along the timetable line, plus problems."""
     rid, poly = item
     t0 = time.time()
-    RENAMED_FORKS.clear(); FLIPS.clear(); LANE_EXITS.clear()
+    RENAMED_FORKS.clear(); FLIPS.clear(); LANE_EXITS.clear(); KEEPDROPS.clear()
     pts = decode(poly)
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
@@ -880,7 +899,7 @@ def guide_route_1(item):
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
     man = tidy_final(man, pts, first.get("start"))
-    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "le": sorted(set(LANE_EXITS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
+    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "le": sorted(set(LANE_EXITS)), "kd": sorted(set(KEEPDROPS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
                  "sec": round(time.time() - t0, 2)}
 
 
@@ -1079,6 +1098,11 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     uniq = sorted({x for c in keep.values() for x in c.get("le", [])})
     print(f"turns out of a service lane onto the main road of the same name: {len(uniq)} places")
     for x in uniq[:300]: print(f"  LANEEXIT {x}")
+    uniq = sorted({x for c in keep.values() for x in c.get("kd", [])})
+    print(f"\"keep left/right to stay on\" left out just before a turn: {len(uniq)} places")
+    for x in uniq[:600]:
+        bus = next((f"{w[1]} {w[2]}" for k, c in keep.items() if x in c.get("kd", []) for w in where.get(k, [])), "")
+        print(f"  KEEPDROP {x} | {bus}")
     tmp = cache_path + ".tmp"
     with open(tmp, "w") as f: json.dump(keep, f, separators=(",", ":"))
     os.replace(tmp, cache_path)

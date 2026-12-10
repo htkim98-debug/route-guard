@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 15.9              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 16.0              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -369,7 +369,8 @@ def drop_lane_keeps(man, line):
     for i, m in enumerate(man):
         nx = man[i + 1] if i + 1 < len(man) else None
         if (nx and re.match(r"^keep (left|right) to stay on ", m[2], re.I) and 0 <= nx[0] - m[0] <= KEEP_GAP
-                and re.match(r"^(turn|bear|make a sharp) (left|right)\b", nx[2], re.I)):
+                and re.match(r"^(turn|bear) (left|right)\b", nx[2], re.I)):
+            # (not before a sharp turn: keeping one side there can be how the bus gets round to it)
             p0 = line.at(m[0]); KEEPDROPS.append(f"{p0[0]:.5f},{p0[1]:.5f} {m[2]} -> {nx[2]} ({round(nx[0] - m[0])} m)")
             continue
         out.append(m)

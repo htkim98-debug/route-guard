@@ -2010,7 +2010,9 @@ function routeDistance(lat, lon){
    bus lanes) and that fits its height and width, to a point a little further along the route.
    No car routing is used: without an answer the app only says "The route is on your left/right". */
 const ROUTER_URL = 'https://valhalla1.openstreetmap.de/route';
-const REJOIN_AHEAD = 300;      // rejoin the route this far beyond where the bus left it
+const MATRIX_URL = 'https://valhalla1.openstreetmap.de/sources_to_targets';
+const REJOIN_AHEAD = 300;      // fallback: rejoin the route this far beyond where the bus left it
+const REJOIN_MAX = 3000, REJOIN_STEP = 150;   // quickest rejoin: points on the route up to 3 km past where the bus left it
 const REPLAN_MS = 10000;       // ask again at most every 10 s
 const BUS_SIZE = {single: {height: 3.5, width: 2.55}, double: {height: 4.4, width: 2.55}};
 const SKIP_TYPES = new Set([0, 1, 2, 3, 4, 5, 6, 7, 8, 22, 27]);   // start, arrive, continue, "becomes", stay straight, leave roundabout
@@ -2043,6 +2045,41 @@ function rejoinTarget(lat, lon, ahead = REJOIN_AHEAD){
   if (base == null) { const nb = nearest(r.pts, lat, lon); base = c[nb.i] + nb.t*(c[nb.i+1]-c[nb.i]); }
   return pointAlong(r, Math.min(total - 5, base + ahead));
 }
+/* The quickest way back: drive times from the bus to points along the route ahead (up to 3 km past where
+   it left the route), in one request; the way back goes to whichever point is reached first. The bus
+   does not have to go back to where it left the route. Each point is asked for in the route's own
+   direction, so the way back joins the right side of the road. */
+async function quickestRejoin(from, size, lat, lon){
+  const r = S.route || (S.lastOnRoute && S.lastOnRoute.r) || S.cands[0];
+  const c = routeCum(r), total = c[c.length-1];
+  let base = S.lastOnRoute && S.lastOnRoute.r === r ? S.lastOnRoute.along : null;
+  if (base == null) { const nb = nearest(r.pts, lat, lon); base = c[nb.i] + nb.t*(c[nb.i+1]-c[nb.i]); }
+  const ss = [];
+  for (let s = base + 100; s <= Math.min(total - 20, base + REJOIN_MAX); s += REJOIN_STEP) ss.push(s);
+  if (!ss.length) return null;
+  const targets = ss.map(s => {
+    const p = pointAlong(r, s), a = pointAlong(r, Math.max(0, s - 15)), b = pointAlong(r, Math.min(total, s + 15));
+    return {lat: +p[0].toFixed(6), lon: +p[1].toFixed(6), heading: Math.round((bearing(a[0], a[1], b[0], b[1]) + 360) % 360), heading_tolerance: 45};
+  });
+  const req = {sources: [from], targets, costing: 'bus', costing_options: {bus: size}, units: 'kilometers'};
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 10000);
+  let j;
+  try {
+    const res = await fetch(MATRIX_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), {signal: ctl.signal});
+    if (!res.ok) throw new Error('matrix ' + res.status);
+    j = await res.json();
+  } finally { clearTimeout(timer); }
+  const row = (j.sources_to_targets || [])[0] || [];
+  let best = null;
+  row.forEach((x, k) => {
+    const i = x && x.to_index != null ? x.to_index : k;
+    if (!x || x.time == null || !targets[i]) return;
+    if (!best || x.time < best.time) best = {time: x.time, i};
+  });
+  if (!best) return null;
+  const t = targets[best.i];
+  return {tgt: [t.lat, t.lon], heading: t.heading, ahead: ss[best.i] - base, time: best.time};
+}
 async function planDetour(lat, lon){
   if (S.route && S.route.charter) return charterReroute(lat, lon);
   // a search left hanging (the phone froze the app's timers with the screen off) must not block new ones
@@ -2053,27 +2090,35 @@ async function planDetour(lat, lon){
   const from = {lat: +lat.toFixed(6), lon: +lon.toFixed(6)};
   if (S.heading != null) { from.heading = Math.round((S.heading + 360) % 360); from.heading_tolerance = 60; }
   try {
-    /* Rejoin 300 m ahead. If the only way there is a long loop (e.g. the bus is on a motorway or
-       bridge next to the route), try rejoining further along instead; never offer a silly detour. */
-    for (const ahead of [REJOIN_AHEAD, 1200, 2500]) {
-      const tgt = rejoinTarget(lat, lon, ahead);
-      const req = {locations: [from, {lat: +tgt[0].toFixed(6), lon: +tgt[1].toFixed(6)}],
-        costing: 'bus', costing_options: {bus: size}, units: 'kilometers', language: 'en-US'};
+    /* First choice: the point on the route ahead that the bus reaches soonest (quickestRejoin).
+       If that can't be worked out, rejoin 300 m ahead; if the only way there is a long loop (e.g. the
+       bus is on a motorway or bridge next to the route), further along instead; never a silly detour. */
+    let pick = null;
+    try { pick = await quickestRejoin(from, size, lat, lon); }
+    catch (e) { logEvent('detour', 'Quickest rejoin point not found (' + (e && e.name === 'AbortError' ? 'no answer in time' : (e && e.message) || e) + ')'); }
+    if (!S.offRoute || S.finished) return;
+    const tries = [...(pick ? [{...pick, quick: true}] : []),
+      ...[REJOIN_AHEAD, 1200, 2500].map(ahead => ({tgt: rejoinTarget(lat, lon, ahead), ahead}))];
+    for (const t of tries) {
+      const tgt = t.tgt, to = {lat: +tgt[0].toFixed(6), lon: +tgt[1].toFixed(6)};
+      if (t.heading != null) { to.heading = t.heading; to.heading_tolerance = 45; }
+      const req = {locations: [from, to], costing: 'bus', costing_options: {bus: size}, units: 'kilometers', language: 'en-US'};
       const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 10000);
       let j;
       try {
         const res = await fetch(ROUTER_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), {signal: ctl.signal});
-        if (!res.ok) throw new Error('router ' + res.status);
+        if (!res.ok) { if (t.quick) { logEvent('detour', 'Way to the quickest rejoin point not found (router ' + res.status + ')'); continue; } throw new Error('router ' + res.status); }
         j = await res.json();
       } finally { clearTimeout(timer); }
       const leg = j.trip && j.trip.legs && j.trip.legs[0];
-      if (!leg || !S.offRoute || S.finished) return;
+      if (!S.offRoute || S.finished) return;
+      if (!leg) { if (t.quick) continue; return; }
       const line = decodePoly6(leg.shape);
       const G = {pts: line, cum: cumDist(line), s: null, man: []};
       G.total = G.cum[G.cum.length-1]; G.offCount = 0;
       const straight = dist(lat, lon, tgt[0], tgt[1]);
-      if (G.total > straight * 2.5 + 1500) {
-        logEvent('detour', `Way back ignored: ${Math.round(G.total)} m to rejoin ${ahead} m ahead`);
+      if (!t.quick && G.total > straight * 2.5 + 1500) {
+        logEvent('detour', `Way back ignored: ${Math.round(G.total)} m to rejoin ${t.ahead} m ahead`);
         continue;
       }
       for (const m of leg.maneuvers) {
@@ -2084,7 +2129,8 @@ async function planDetour(lat, lon){
           dir: RIGHT_TYPES.has(m.type) ? 'right' : LEFT_TYPES.has(m.type) ? 'left' : (m.type === 12 || m.type === 13) ? 'uturn' : 'straight'});
       }
       S.detour = G; S.detourNew = true;
-      logEvent('detour', `Way back found: ${Math.round(G.total)} m, ${G.man.length} turns`);
+      logEvent('detour', `Way back found: ${Math.round(G.total)} m, ${G.man.length} turns, rejoins the route ${Math.round(t.ahead)} m past where the bus left it` +
+        (t.quick ? ` (quickest, about ${Math.max(1, Math.round(t.time / 60))} min)` : ''));
       return;
     }
   } catch (e) {

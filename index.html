@@ -1584,11 +1584,18 @@ async function searchPlaces(q){
   const [a, b] = await Promise.allSettled([photon(q, near, c), photon(q, AU_BBOX, c)]);
   if (a.status === 'rejected' && b.status === 'rejected') throw a.reason;
   const out = [];
-  for (const pl of [...(a.value || []), ...(b.value || [])]) {
+  for (const pl of [...(a.value || []).map(x => Object.assign(x, {near: true})), ...(b.value || [])]) {
     if (out.some(x => x.title === pl.title && Math.abs(x.lat - pl.lat) < 0.003 && Math.abs(x.lon - pl.lon) < 0.003)) continue;
-    out.push(pl); if (out.length >= 6) break;
+    out.push(pl);
   }
-  return out;
+  // the places that have more of the typed words first, a word naming the suburb counting extra: the
+  // driver adds the suburb to pick one out ("Powerhouse Museum Parramatta" listed the Ultimo one first)
+  const words = q.toLowerCase().split(/[\s,]+/).filter(w => w.length > 1);
+  const score = pl => {
+    const t = (pl.title + ' ' + pl.sub).toLowerCase(), sub = pl.sub.toLowerCase();
+    return words.filter(w => t.includes(w)).length + (words.some(w => w.length > 3 && sub.includes(w)) ? 1 : 0) + (pl.near ? 1 : 0);
+  };
+  return out.map((pl, i) => [score(pl), i, pl]).sort((x, y) => y[0] - x[0] || x[1] - y[1]).slice(0, 6).map(x => x[2]);
 }
 function renderStops(){
   const box = $('chStops'); box.innerHTML = '';

@@ -1506,7 +1506,10 @@ function guide(lat, lon, speed, acc){
   }
   if (!m.fin && d <= 40) {
     const then = next && next.s - m.s < 120 ? `, then ${phrase(next)}` : (m.type === 'turn' || m.type === 'uturn' ? ' now' : '');
-    if (sayGuide(cap(phrase(m)) + then + '.')) { m.fin = true; m.pre = true; if (then.startsWith(',')) { next.pre = true; next.fin = true; } }
+    // the second turn of "…, then …" is said again at the turn itself unless it comes straight after
+    // (600 at Castle Hill: "turn left onto Crane Road, then turn right onto Old Northern Road", with the
+    // interchange stop between the two turns, and nothing said at the right turn)
+    if (sayGuide(cap(phrase(m)) + then + '.')) { m.fin = true; m.pre = true; if (then.startsWith(',')) { next.pre = true; next.fin = next.s - m.s < 60; } }
   }
 }
 $('guideToggle').checked = !!settings.guide;

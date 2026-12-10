@@ -34,7 +34,7 @@ header h1{font-size:20px;margin:0;letter-spacing:.02em}
 header small{opacity:.75}
 header .btn{margin-left:auto;background:transparent;color:var(--bg);border-color:rgba(255,255,255,.35)}
 label{font-size:13px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.05em}
-select,input[type=text],input[type=number]{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:8px;padding:9px 10px;min-width:0}
+select,input[type=text],input[type=search],input[type=number]{border:1px solid var(--line);background:var(--bg);color:var(--ink);border-radius:8px;padding:9px 10px;min-width:0}
 .hint{color:var(--muted);font-size:13px;margin:0}
 .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
@@ -113,13 +113,15 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
 @media (prefers-reduced-motion:reduce){#drive{transition:none}}
 /* Charter */
 #charter{min-height:100%;display:flex;flex-direction:column}
-.stoprow{display:grid;gap:4px;position:relative}
+.stoprow{display:grid;grid-template-columns:minmax(0,1fr);gap:4px;position:relative}
 .stoprow .line{display:flex;gap:8px;align-items:center}
-.stoprow input{flex:1;font-size:17px;padding:12px}
+.stoprow input{flex:1;width:0;font-size:17px;padding:12px}
 .sugg{display:grid;border:1px solid var(--line);border-radius:10px;background:var(--panel);overflow:hidden}
 .sugg button{border:none;border-top:1px solid var(--line);background:none;color:var(--ink);text-align:left;padding:10px 12px;cursor:pointer;display:grid;gap:1px}
 .sugg button:first-child{border-top:none}
 .sugg small{color:var(--muted)}
+.sugg .busy{padding:10px 12px;color:var(--muted)}
+.stoprow .find{font-size:20px;padding:8px 12px;flex:none}
 #chMap{height:46vh;min-height:240px;border-radius:12px;border:1px solid var(--line)}
 .pin{display:grid;place-items:center;width:34px;height:34px;border-radius:50%;border:3px solid #fff;color:#fff;font:900 15px var(--display);box-shadow:0 2px 6px rgba(0,0,0,.35)}
 #chSummary{font-family:var(--display);font-size:22px;font-weight:700;margin:0}
@@ -1566,18 +1568,27 @@ function searchDepots(q){
                 lat: d.lat, lon: d.lon, far: Math.hypot(d.lat - c.lat, (d.lon - c.lon) * 0.83)}))
     .sort((a, b) => a.far - b.far).slice(0, 4);
 }
-async function searchPlaces(q){
-  const own = searchDepots(q);
-  let rest = [];
-  try { rest = await searchPlacesOnline(q); } catch(e) { if (!own.length) throw e; }
-  return own.concat(rest.filter(p => !own.some(o => Math.abs(o.lat - p.lat) < 0.003 && Math.abs(o.lon - p.lon) < 0.004))).slice(0, 8);
-}
-async function searchPlacesOnline(q){
-  const c = city || {lat: -33.87, lon: 151.21};
-  const url = `${GEO_URL}?q=${encodeURIComponent(q)}&limit=6&lang=en&bbox=${AU_BBOX}&lat=${c.lat}&lon=${c.lon}`;
+async function photon(q, bbox, c){
+  const url = `${GEO_URL}?q=${encodeURIComponent(q)}&limit=6&lang=en&bbox=${bbox}&lat=${c.lat}&lon=${c.lon}`;
   const res = await fetch(url); if (!res.ok) throw new Error('search ' + res.status);
   const j = await res.json();
   return (j.features || []).map(f => Object.assign(placeLabel(f), {lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0]}));
+}
+/* Places in and around the driver's city first, then the rest of Australia: searched Australia-wide
+   only, a famous name elsewhere could push the local place off the list ("Powerhouse Museum" in
+   Sydney gave South Australian places). Both asked at once, so it is no slower. */
+async function searchPlaces(q){
+  const c = city || {lat: -33.87, lon: 151.21};
+  const d = (CITY_SPAN[city && city.id] || 0.45) + 0.3;
+  const near = [c.lon - d*1.2, c.lat - d, c.lon + d*1.2, c.lat + d].map(x => x.toFixed(4)).join(',');
+  const [a, b] = await Promise.allSettled([photon(q, near, c), photon(q, AU_BBOX, c)]);
+  if (a.status === 'rejected' && b.status === 'rejected') throw a.reason;
+  const out = [];
+  for (const pl of [...(a.value || []), ...(b.value || [])]) {
+    if (out.some(x => x.title === pl.title && Math.abs(x.lat - pl.lat) < 0.003 && Math.abs(x.lon - pl.lon) < 0.003)) continue;
+    out.push(pl); if (out.length >= 6) break;
+  }
+  return out;
 }
 function renderStops(){
   const box = $('chStops'); box.innerHTML = '';
@@ -1585,9 +1596,11 @@ function renderStops(){
     const row = document.createElement('div'); row.className = 'stoprow';
     const lab = document.createElement('label'); lab.textContent = chLabel(i); lab.htmlFor = 'chIn' + st.id;
     const line = document.createElement('div'); line.className = 'line';
-    const inp = document.createElement('input'); inp.type = 'text'; inp.id = 'chIn' + st.id; inp.autocomplete = 'off'; inp.value = st.name;
+    const inp = document.createElement('input'); inp.type = 'search'; inp.enterKeyHint = 'search'; inp.id = 'chIn' + st.id; inp.autocomplete = 'off'; inp.value = st.name;
     inp.placeholder = i === 0 ? 'Place, address, depot or my location' : 'Place, address or depot, e.g. CDC Dural';
-    line.appendChild(inp);
+    const go = document.createElement('button'); go.className = 'btn find'; go.textContent = '\u{1F50D}';
+    go.setAttribute('aria-label', 'Search'); go.title = 'Search';
+    line.append(inp, go);
     if (i === 0) {
       const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'My location';
       b.addEventListener('click', () => { Object.assign(st, {here: true, name: 'My location', lat: null, lon: null}); inp.value = st.name; clearRoute(); });
@@ -1599,28 +1612,34 @@ function renderStops(){
     }
     const sug = document.createElement('div'); sug.className = 'sugg'; sug.hidden = true;
     let timer = null, seq = 0;
+    // shown at once, so it is plain the search is working while the answer comes (it can take a few seconds)
+    const busy = () => { sug.innerHTML = ''; const w = document.createElement('div'); w.className = 'busy'; w.textContent = 'Searching\u2026'; sug.appendChild(w); sug.hidden = false; };
+    const run = async q => {
+      const my = ++seq; busy();
+      try {
+        const list = await searchPlaces(q); if (my !== seq) return;
+        sug.innerHTML = ''; sug.hidden = !list.length;
+        if (!list.length) { chMsg('No places found. Try a different name or a street address.'); return; }
+        chMsg('');
+        list.forEach(pl => {
+          const b = document.createElement('button'); const t = document.createElement('span'); t.textContent = pl.title;
+          const sm = document.createElement('small'); sm.textContent = pl.sub; b.append(t, sm);
+          b.addEventListener('click', () => {
+            Object.assign(st, {name: pl.title + (pl.sub ? ', ' + pl.sub.split(',')[0] : ''), lat: pl.lat, lon: pl.lon, here: false});
+            inp.value = st.name; sug.hidden = true; clearRoute();
+          });
+          sug.appendChild(b);
+        });
+      } catch (e) { if (my === seq) { sug.hidden = true; chMsg('Place search needs internet. Check the connection and try again.'); } }
+    };
+    const now = () => { clearTimeout(timer); const q = inp.value.trim(); if (q.length >= 2) { inp.blur(); run(q); } else chMsg('Type a place or address first.'); };
+    go.addEventListener('click', now);
+    inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); now(); } });
     inp.addEventListener('input', () => {
       Object.assign(st, {name: inp.value, lat: null, lon: null, here: false}); clearRoute();
       clearTimeout(timer); const q = inp.value.trim();
-      if (q.length < 3) { sug.hidden = true; return; }
-      timer = setTimeout(async () => {
-        const my = ++seq;
-        try {
-          const list = await searchPlaces(q); if (my !== seq) return;
-          sug.innerHTML = ''; sug.hidden = !list.length;
-          if (!list.length) { chMsg('No places found. Try a different name or a street address.'); return; }
-          chMsg('');
-          list.forEach(pl => {
-            const b = document.createElement('button'); const t = document.createElement('span'); t.textContent = pl.title;
-            const sm = document.createElement('small'); sm.textContent = pl.sub; b.append(t, sm);
-            b.addEventListener('click', () => {
-              Object.assign(st, {name: pl.title + (pl.sub ? ', ' + pl.sub.split(',')[0] : ''), lat: pl.lat, lon: pl.lon, here: false});
-              inp.value = st.name; sug.hidden = true; clearRoute();
-            });
-            sug.appendChild(b);
-          });
-        } catch (e) { if (my === seq) chMsg('Place search needs internet. Check the connection and try again.'); }
-      }, 350);
+      if (q.length < 3) { seq++; sug.hidden = true; return; }
+      busy(); timer = setTimeout(() => run(q), 350);
     });
     row.append(lab, line, sug); box.appendChild(row);
   });

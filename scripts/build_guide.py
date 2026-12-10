@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 15.6              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 15.7              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -351,6 +351,7 @@ def tidy_final(man, pts, start=None):
     return same_road(collapse_links(out, line, start), line, start)
 TIDIED = [0]
 FLIPPED = [0]
+LANES = [0]
 FLIPS = []               # turns said the other way round because the route line turns that way (for the log)
 
 def drop_spurs(man, line):
@@ -523,6 +524,19 @@ def fork_turns(rp, loose=False, debug=False):
         if "end_heading" not in e or "begin_heading" not in f or e.get("roundabout") or f.get("roundabout"): continue
         hin, hout = e["end_heading"], f["begin_heading"]
         d_o = ang(hout - hin)
+        lane = lane_exit(edges, k, d_o)
+        if lane:
+            name, entry = lane
+            q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
+            bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
+            side = "left" if d_o < 0 else "right"
+            ei = None
+            if entry is not None:
+                q2 = tp[min(edges[entry].get("begin_shape_index", 0), len(tp) - 1)]
+                ei = min(range(len(rp)), key=lambda i: dist(rp[i], q2))
+            LANE_EXITS.append(f"{rp[bi][0]:.5f},{rp[bi][1]:.5f} turn {side} onto {name} (out of a service lane of the same name, {round(d_o)} deg)")
+            out.append((bi, side[0], f"turn {side} onto {name}", round(d_o), None, ei, name))
+            continue
         if abs(d_o) > FORK_DEG + 5: continue
         others = [x for x in ((e.get("end_node") or {}).get("intersecting_edges") or [])
                   if x.get("driveability") in ("forward", "both") and x.get("use") in FORK_USES and "begin_heading" in x]
@@ -570,10 +584,32 @@ def fork_turns(rp, loose=False, debug=False):
             q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
             bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
             if renamed: RENAMED_FORKS.append(f"{rp[bi][0]:.5f},{rp[bi][1]:.5f} {text} (bus {round(d_o)}, other way {round(d_x)})")
-            out.append((bi, dr, text, round(d_o), round(d_x))); break
+            out.append((bi, dr, text, round(d_o), round(d_x), None, None)); break
     return out, rbts
 
 REF_RE = re.compile(r"[A-Za-z]{0,2}\d+[A-Za-z]?")
+LANE_EXITS = []            # turns added out of a service lane onto the main road of the same name (for the log)
+
+def lane_exit(edges, k, d_o, back=0.5):
+    """A turn out of a service lane onto the main road it is named after, which the road map's directions
+    leave out because the name stays the same (600 at Castle Hill: the bus interchange is drawn as a lane
+    called Old Northern Road; the bus turns left out of it onto Old Northern Road and nothing was said).
+    Only where the bus got into the lane from a road of another name (or starts in it), so not where the
+    matched path just strays onto a lane beside the road and back. Returns (name, index of the edge where
+    the bus entered the lane, or None) or None."""
+    e, f = edges[k], edges[k + 1]
+    if e.get("use") != "service_road" or f.get("use") not in ("road", "bus", "busway") or not 35 <= abs(d_o) < 150: return None
+    real = lambda g: {n.lower() for n in (g.get("names") or []) if not REF_RE.fullmatch(n)}
+    have = real(f)
+    if not have or not real(e) & have: return None
+    run, j = 0.0, k
+    while j >= 0 and edges[j].get("use") == "service_road" and real(edges[j]) & have:
+        run += edges[j].get("length", 0) or 0
+        if run > back: return None
+        j -= 1
+    if j >= 0 and real(edges[j]) & have: return None           # from the main road itself: a stray, not a lane
+    name = next(n for n in f["names"] if n.lower() in have)
+    return name, (j + 1 if j >= 0 else None)
 BIG_ROADS = {"motorway", "trunk"}    # motorways and highways split into lanes; town streets just change name
 
 
@@ -638,7 +674,7 @@ def guide_route_1(item):
     """Turn list for one route shape: [[s, dir, text], ...] along the timetable line, plus problems."""
     rid, poly = item
     t0 = time.time()
-    RENAMED_FORKS.clear(); FLIPS.clear()
+    RENAMED_FORKS.clear(); FLIPS.clear(); LANE_EXITS.clear()
     pts = decode(poly)
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
@@ -776,8 +812,20 @@ def guide_route_1(item):
                     else: x[3][1], x[3][2] = "s", f"at the roundabout, take the {ORDINAL[n - 1]} exit" + (f" onto {nm}" if nm else "")
                     if rid in DUMP: print(f"RBTDIR {rid} {x[3][0]/1000:.2f} km -> {x[3][2]} (road headings {en})")
             # forks the directions leave out ("keep left" where the road splits)
-            for bi, dr, text, d_o, d_x in fk:
+            for bi, dr, text, d_o, d_x, ei, lname in fk:
                 fs = where_s[bi]; sg = s0 + fs
+                if lname:
+                    # the turn into the lane was said "onto <the main road>": say it "towards" it, since the
+                    # bus only joins that road at the turn out of the lane
+                    if ei is not None:
+                        for x in kept:
+                            mm = re.match(r"^(turn|bear|keep) (left|right) onto (.+)$", x[3][2])
+                            if mm and abs(x[0] - where_s[ei]) < 40 and mm.group(3).lower() == lname.lower():
+                                x[3][2] = f"{mm.group(1)} {mm.group(2)} towards {mm.group(3)}"
+                    if sg < 15 or sg > total - 15 or any(abs(x[0] - fs) < 25 for x in kept): continue
+                    kept.append((fs, rc[bi], 24, [round(sg), dr, text])); LANES[0] += 1
+                    if rid in DUMP: print(f"LANEEXIT {rid} {sg/1000:.2f} km {text} ({d_o} deg) {rp[bi]}")
+                    continue
                 if sg < 15 or sg > total - 15 or any(abs(x[0] - fs) < 40 for x in kept): continue
                 kept.append((fs, rc[bi], 24, [round(sg), dr, text])); forks += 1
                 if rid in DUMP: print(f"FORK {rid} {sg/1000:.2f} km {text} (bus {d_o}, other way {d_x}) {rp[bi]}")
@@ -829,7 +877,7 @@ def guide_route_1(item):
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
     man = tidy_final(man, pts, first.get("start"))
-    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
+    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "le": sorted(set(LANE_EXITS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
                  "sec": round(time.time() - t0, 2)}
 
 
@@ -1014,6 +1062,9 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     uniq = sorted({x for c in keep.values() for x in c.get("fl", [])})
     print(f"turns said the other way round (route line turns the other way): {len(uniq)} places")
     for x in uniq[:400]: print(f"  FLIP {x}")
+    uniq = sorted({x for c in keep.values() for x in c.get("le", [])})
+    print(f"turns out of a service lane onto the main road of the same name: {len(uniq)} places")
+    for x in uniq[:300]: print(f"  LANEEXIT {x}")
     tmp = cache_path + ".tmp"
     with open(tmp, "w") as f: json.dump(keep, f, separators=(",", ":"))
     os.replace(tmp, cache_path)

@@ -62,6 +62,8 @@ select,input[type=text],input[type=search],input[type=number]{border:1px solid v
 .citychip+.btn{margin-left:0}
 .dirpanel{display:grid;gap:10px}
 .dirpanel h2{margin:0;font-size:30px}
+.tostart{display:grid;gap:10px;border:2px solid var(--line);border-radius:12px;padding:14px 16px;background:var(--panel)}
+.tostart p{margin:0;font-size:17px}
 .dirlist{display:grid;gap:10px}
 .dirrow{display:grid;grid-template-columns:1fr auto;gap:8px;align-items:stretch}
 .mapbtn{border:2px solid var(--line);background:var(--panel);color:var(--ink);border-radius:12px;padding:0 14px;font-weight:700;font-size:15px;cursor:pointer;min-width:72px}
@@ -183,6 +185,12 @@ select,input[type=text],input[type=search],input[type=number]{border:1px solid v
       <h2 id="dirTitle">Bus 333</h2>
       <p class="hint" id="dirHint">Choose your direction of travel.</p>
       <div id="dirList" class="dirlist"></div>
+      <div class="tostart" id="toStart" hidden>
+        <p id="tsText"></p>
+        <button class="btn go" id="tsGo">Guide me to the start</button>
+        <button class="btn" id="tsNow">Start alerts now</button>
+        <p class="hint" id="tsMsg" role="status"></p>
+      </div>
       <button class="btn" id="btnAuto">Not sure? Detect direction automatically</button>
       <button class="btn link" id="btnBack">← Change bus number</button>
       <p class="attr" id="attr">Route data © OpenStreetMap contributors</p>
@@ -570,7 +578,7 @@ async function fetchOfficial(bus){
   } finally { clearTimeout(timer); }
 }
 let findMode = 'drive', found = [];
-function resetHome(){ $('busPanel').hidden = false; $('dirPanel').hidden = true; $('btnStart').disabled = false; $('btnSim').disabled = false; }
+function resetHome(){ $('busPanel').hidden = false; $('dirPanel').hidden = true; $('toStart').hidden = true; tsPick = null; $('btnStart').disabled = false; $('btnSim').disabled = false; }
 function setMsg(text, info){ $('homeMsg').textContent = text; $('homeMsg').classList.toggle('info', !!info); }
 async function findRoute(mode){
   const bus = normBus($('busIn').value);
@@ -614,7 +622,7 @@ async function findRoute(mode){
     if (r.src === 'official' && (r.school || !r.main)) {
       const tg = document.createElement('span'); tg.className = 'tag'; tg.textContent = r.school ? 'School bus' : 'Short / variant trip'; b.append(tg);
     }
-    b.append(sub); b.addEventListener('click', () => start(bus, findMode === 'sim', all, r));
+    b.append(sub); b.addEventListener('click', () => pickDir(bus, all, r));
     const m = document.createElement('button'); m.className = 'mapbtn'; m.textContent = 'Map';
     m.setAttribute('aria-label', `Show bus ${bus} to ${r.dest.replace(/^To\s+/i, '')} on the map`);
     m.addEventListener('click', () => showPreview(bus, all, r));
@@ -625,6 +633,50 @@ async function findRoute(mode){
 }
 $('btnAuto').addEventListener('click', () => start(normBus($('busIn').value), findMode === 'sim', found, null));
 $('btnBack').addEventListener('click', () => { resetHome(); setMsg(''); });
+
+/* ---------- To the start of a route ----------
+   A driver finishing one route and heading off to start another (600 done, then a school bus from
+   somewhere else): with the bus well away from the chosen route, the app offers to guide it to where
+   the route starts (bus roads, like a charter), then turns into the route guard there by itself. */
+const TO_START_M = 400;            // further than this from the route: offer the way to its start
+let tsPick = null;
+function routeHead(r){             // the way the route sets off, from its first 40 m or so
+  const p = r.pts, a = p[0]; let k = 1;
+  while (k < p.length - 1 && dist(a[0], a[1], p[k][0], p[k][1]) < 40) k++;
+  return bearing(a[0], a[1], p[k][0], p[k][1]);
+}
+function startStop(bus, r){
+  return {id: ++chSeq, name: `Start of bus ${bus}`, lat: r.pts[0][0], lon: r.pts[0][1], heading: routeHead(r), here: false};
+}
+async function pickDir(bus, all, r){
+  if (findMode === 'sim' || $('toStart').dataset.busy) { start(bus, findMode === 'sim', all, r); return; }
+  $('toStart').dataset.busy = '1';
+  const hint = $('dirHint').textContent; $('dirHint').textContent = 'Checking where you are…';
+  let h = null;      // no fix within 5 s: just start, as before
+  try { h = await Promise.race([hereNow(), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 5000))]); } catch (e) {}
+  delete $('toStart').dataset.busy; $('dirHint').textContent = hint;
+  const d = h ? nearest(r.pts, h[0], h[1]).d : 0;
+  if (!h || d <= TO_START_M) { start(bus, false, all, r); return; }
+  const s0 = r.pts[0], far = dist(h[0], h[1], s0[0], s0[1]);
+  tsPick = {bus, all, r, h};
+  $('tsText').textContent = `You are ${far >= 1000 ? (far / 1000).toFixed(1) + ' km' : Math.round(far / 10) * 10 + ' m'} from where bus ${bus} to ${r.dest.replace(/^To\s+/i, '')} starts.`;
+  $('tsMsg').textContent = ''; $('toStart').hidden = false;
+  $('toStart').scrollIntoView({block: 'center', behavior: 'smooth'});
+}
+async function goToStart(){
+  const t = tsPick; if (!t) return;
+  $('tsGo').disabled = true; $('tsMsg').textContent = 'Finding a bus route to the start…'; unlockAudio();
+  try {
+    const nr = await busRoute([{lat: t.h[0], lon: t.h[1], name: 'Here'}, startStop(t.bus, t.r)], t.h[2]);
+    nr.dest = `the start of bus ${t.bus}`; nr.then = {bus: t.bus, cands: t.all, chosen: t.r};
+    $('toStart').hidden = true; tsPick = null;
+    start(t.bus, false, [nr], nr);
+  } catch (e) {
+    $('tsMsg').textContent = netError(e) ? 'Could not get a route. Check the internet connection, or start alerts now.' : 'No bus route to the start found from here. Start alerts now, or try again further on.';
+  } finally { $('tsGo').disabled = false; }
+}
+$('tsGo').addEventListener('click', goToStart);
+$('tsNow').addEventListener('click', () => { const t = tsPick; $('toStart').hidden = true; tsPick = null; if (t) start(t.bus, false, t.all, t.r); });
 
 /* ---------- Route map: one direction of a bus route on the map before driving it ---------- */
 // the route drawn see-through in purple (a colour the street map doesn't use for roads), so the street
@@ -1597,6 +1649,14 @@ async function searchPlaces(q){
   };
   return out.map((pl, i) => [score(pl), i, pl]).sort((x, y) => y[0] - x[0] || x[1] - y[1]).slice(0, 6).map(x => x[2]);
 }
+const BUS_RE = /^[a-z]{0,2}\d{1,4}[a-z]{0,2}$/i;
+/* the start of each direction of a bus route, as places for the To box (604 inbound start, outbound start) */
+async function routeStarts(bus){
+  if (!city || !OFFICIAL[city.id]) return [];
+  const all = await fetchOfficial(bus);
+  return all.map(r => ({title: `Bus ${bus} start`, sub: `towards ${r.dest.replace(/^To\s+/i, '')}` + (r.school ? ' · school bus' : r.desc ? ' · ' + r.desc : ''),
+    lat: r.pts[0][0], lon: r.pts[0][1], heading: routeHead(r), then: {bus, cands: all, chosen: r}}));
+}
 function renderStops(){
   const box = $('chStops'); box.innerHTML = '';
   chStops.forEach((st, i) => {
@@ -1624,7 +1684,10 @@ function renderStops(){
     const run = async q => {
       const my = ++seq; busy();
       try {
-        const list = await searchPlaces(q); if (my !== seq) return;
+        // a bus number in the To box: where each direction of that route starts, first in the list
+        const bus = i > 0 && BUS_RE.test(q) ? normBus(q) : '';
+        const [starts, places] = await Promise.all([bus ? routeStarts(bus).catch(() => []) : [], searchPlaces(q).catch(e => { if (!bus) throw e; return []; })]);
+        const list = starts.concat(places); if (my !== seq) return;
         sug.innerHTML = ''; sug.hidden = !list.length;
         if (!list.length) { chMsg('No places found. Try a different name or a street address.'); return; }
         chMsg('');
@@ -1632,7 +1695,8 @@ function renderStops(){
           const b = document.createElement('button'); const t = document.createElement('span'); t.textContent = pl.title;
           const sm = document.createElement('small'); sm.textContent = pl.sub; b.append(t, sm);
           b.addEventListener('click', () => {
-            Object.assign(st, {name: pl.title + (pl.sub ? ', ' + pl.sub.split(',')[0] : ''), lat: pl.lat, lon: pl.lon, here: false});
+            Object.assign(st, {name: pl.then ? pl.title + ', ' + pl.sub.split(' · ')[0] : pl.title + (pl.sub ? ', ' + pl.sub.split(',')[0] : ''),
+              lat: pl.lat, lon: pl.lon, here: false, heading: pl.heading != null ? pl.heading : null, then: pl.then || null});
             inp.value = st.name; sug.hidden = true; clearRoute();
           });
           sug.appendChild(b);
@@ -1643,7 +1707,7 @@ function renderStops(){
     go.addEventListener('click', now);
     inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); now(); } });
     inp.addEventListener('input', () => {
-      Object.assign(st, {name: inp.value, lat: null, lon: null, here: false}); clearRoute();
+      Object.assign(st, {name: inp.value, lat: null, lon: null, here: false, heading: null, then: null}); clearRoute();
       clearTimeout(timer); const q = inp.value.trim();
       if (q.length < 3) { seq++; sug.hidden = true; return; }
       busy(); timer = setTimeout(() => run(q), 350);
@@ -1664,7 +1728,7 @@ function renderRecent(){
 }
 function saveRecent(){
   let list = store.get('rg.charter.recent', []);
-  chStops.slice(1).forEach(st => { list = [{name: st.name, lat: st.lat, lon: st.lon}].concat(list.filter(x => x.name !== st.name)); });
+  chStops.slice(1).filter(st => !st.then).forEach(st => { list = [{name: st.name, lat: st.lat, lon: st.lon}].concat(list.filter(x => x.name !== st.name)); });
   store.set('rg.charter.recent', list.slice(0, 8));
 }
 function hereNow(){
@@ -1717,6 +1781,8 @@ async function planCharter(){
     }
     chMsg('Finding a bus route…');
     chRoute = await busRoute(chStops, heading);
+    const last = chStops[chStops.length - 1];
+    if (last.then) { chRoute.then = last.then; chRoute.dest = `the start of bus ${last.then.bus}`; }
     chMsg(''); showCharterRoute();
   } catch (e) {
     chRoute = null; $('chResult').hidden = true;
@@ -1810,8 +1876,8 @@ async function planLoop(){
 function startCharter(){
   if (!chRoute) return;
   saveRecent();
-  start('Charter', false, [chRoute], chRoute);
-  $('busTag').textContent = 'CHARTER'; $('dirTag').textContent = `To ${chRoute.dest}`;
+  start(chRoute.then ? chRoute.then.bus : 'Charter', false, [chRoute], chRoute);
+  if (!chRoute.then) { $('busTag').textContent = 'CHARTER'; $('dirTag').textContent = `To ${chRoute.dest}`; }
 }
 /* Off the route: new route from here to the stops not yet reached. */
 async function charterReroute(lat, lon){
@@ -1823,7 +1889,7 @@ async function charterReroute(lat, lon){
   try {
     const nr = await busRoute([{lat, lon, name: 'Here'}].concat(left), S.heading);
     if (!S.on || S.finished || S.route !== r) return;
-    nr.dest = r.dest; nr.stops[0].name = 'Here';
+    nr.dest = r.dest; nr.then = r.then; nr.stops[0].name = 'Here';
     Object.assign(S, {route: nr, cands: [nr], offRoute: false, overCount: 0, underCount: 0, nearEnd: false,
       lastOnRoute: null, lastOn: null, travelled: MIN_TRAVEL});
     S.guide = makeGuide(nr); setView('on');
@@ -2223,6 +2289,7 @@ function atRouteEnd(lat, lon, margin){
   return any;
 }
 function finishTrip(){
+  if (S.route && S.route.then && !S.simTimer) { handOver(S.route.then); return; }
   S.finished = true; S.offRoute = false;
   const d = $('drive'); d.classList.remove('off','wait'); d.classList.add('end');
   $('status').textContent = 'END OF ROUTE';
@@ -2427,7 +2494,13 @@ function start(bus, sim, cands, chosen){
   unlockAudio(); askNotify(); vibrate(100);
   logStart(bus, sim, cands, chosen);
   logEvent('app', NATIVE ? 'Running in the Android app' : 'Running in the web browser (keep the screen on)');
-  say(chosen && chosen.charter ? `Charter to ${chosen.dest}.` : sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
+  say(chosen && chosen.then ? `Going to the start of bus ${chosen.then.bus}.` : chosen && chosen.charter ? `Charter to ${chosen.dest}.` : sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
+  newRun(bus, sim, cands, chosen);
+  $('drive').classList.remove('end');
+  show('drive'); setView('wait'); keepAwake();
+  startGps(sim, chosen, cands);
+}
+function newRun(bus, sim, cands, chosen){
   Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
     finished:false, nearEnd:false, travelled:0, lastOn:null, lastOnRoute:null, detour:null, detourAt:0, detourBusy:false, joined:false, offRoute:false,
     armed:false, backNow:false, startTurnDone:false, startTurnAt:0, stillFixes:0, armRoute:null, minAlong:0, prevAlong:null, moved:0, prevFix:null, startSaid:false,
@@ -2436,8 +2509,19 @@ function start(bus, sim, cands, chosen){
   $('dirTag').textContent = S.route ? (S.route.dest ? `Towards ${S.route.dest}` : '') : `Direction: detecting (${cands.length} directions saved)`;
   $('dist').textContent = '— m'; $('detail').textContent = sim ? 'Simulating a drive that starts mid-route…' : 'Waiting for GPS…';
   S.guide = S.route ? makeGuide(S.route) : null; $('turn').hidden = true; $('btnNext').hidden = true;
-  $('drive').classList.remove('end');
-  show('drive'); setView('wait'); keepAwake();
+  if (chosen && chosen.then) { $('busTag').textContent = 'TO START'; $('dirTag').textContent = `To bus ${chosen.then.bus}, towards ${chosen.then.chosen.dest.replace(/^To\s+/i, '')}`; }
+}
+/* At the start of the route the bus was being taken to: the route guard for that route, on the same GPS */
+function handOver(t){
+  logEvent('end', `At the start of bus ${t.bus}`); saveTrip(true);
+  logStart(t.bus, false, t.cands, t.chosen);
+  logEvent('app', `Route guard for bus ${t.bus} after the drive to its start`);
+  newRun(t.bus, false, t.cands, t.chosen);
+  const d = $('drive'); d.classList.remove('end', 'off'); setView('wait');
+  vibrate([150, 100, 150]);
+  say(`Start of bus ${t.bus}. Route guard on.`);
+}
+function startGps(sim, chosen, cands){
   if (sim) runSim(chosen || cands[0]);
   else if (NATIVE && NP.BackgroundGeolocation) {
     clearInterval(S.pingT);

@@ -144,6 +144,10 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
 .app-only{display:none}
 .native-app .app-only{display:block}
 .native-app .web-only{display:none}
+.trialbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px}
+.trialbar span{flex:1;min-width:12em}
+.paywall-body{max-width:520px;margin:0 auto;padding:24px 16px;display:grid;gap:16px}
+.paywall-body .price{font-family:var(--display);font-size:34px;font-weight:700}
 </style>
 </head>
 <body>
@@ -162,6 +166,7 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
 <section id="home" hidden>
   <header><h1>Route Guard</h1><button class="citychip" id="cityChip" aria-label="Change city">Sydney ▾</button><button class="btn" id="goRoutes">Routes</button></header>
   <div class="home-body">
+    <div class="trialbar" id="trialBar" hidden><span id="trialText"></span><button class="btn primary" id="trialBuy">Unlock</button></div>
     <div id="busPanel" style="display:grid;gap:18px">
     <div class="field">
       <label for="busIn">Bus number</label>
@@ -198,6 +203,20 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
     <p class="hint web-only">Before driving: media volume to maximum, screen on, this page left open. Use Chrome.</p>
     <p class="hint web-only" id="apkHint" hidden>Android phone? <a href="route-guard.apk">Download the Route Guard app</a>. It keeps working with the screen off.</p>
     <p class="hint app-only">Before driving: media volume to maximum. The app keeps working with the screen off or in your pocket.</p>
+  </div>
+</section>
+
+<!-- PAYWALL: the app from Google Play after the free trial -->
+<section id="paywall" hidden>
+  <header><h1>Route Guard</h1></header>
+  <div class="paywall-body">
+    <h2>Your free trial has ended</h2>
+    <p>Keep using Route Guard with a one-time payment. No subscription, and every update is included.</p>
+    <p class="price" id="pwPrice">A$6.99</p>
+    <button class="btn go" id="pwBuy">Unlock Route Guard</button>
+    <button class="btn" id="pwCheck">Already paid? Check again</button>
+    <p id="pwMsg" role="status"></p>
+    <button class="btn link" id="pwBack">← Back</button>
   </div>
 </section>
 
@@ -420,9 +439,9 @@ function routeAligned(pts, lat, lon, heading, thr){
 /* ---------- Screens ---------- */
 let map = null, routeLine, editLine;
 function show(name){
-  ['city','home','routes','drive','logs','charter','preview'].forEach(s => $(s).hidden = s !== name);
+  ['city','home','routes','drive','logs','charter','preview','paywall'].forEach(s => $(s).hidden = s !== name);
   if (name === 'routes') { initMap(); fillSelect(); setTimeout(() => map && map.invalidateSize(), 50); showSelected(); }
-  if (name === 'home') { renderChips(); $('cityChip').textContent = city.name + ' ▾'; }
+  if (name === 'home') { renderTrial(); renderChips(); $('cityChip').textContent = city.name + ' ▾'; }
   if (name === 'city') renderCities();
 }
 function renderCities(){
@@ -734,6 +753,49 @@ $('fileIn').addEventListener('change', async e => {
 const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 const NP = NATIVE ? (window.Capacitor.Plugins || {}) : {};
 let nativeSpeaking = 0, nativeNotifyReady = false;
+
+/* Free trial and purchase (Google Play installs of the app only; native/Licence.java).
+   7 days from the first time the app is opened, then a one-time purchase unlocks it.
+   The web page and test copies installed from the APK are never limited. */
+const TRIAL_DAYS = 7, DAY_MS = 86400000;
+const LIC = {known:false, store:false, owned:false, pending:false, left:TRIAL_DAYS, price:'A$6.99', locked:false};
+function takeLicence(o){
+  if (!o) return;
+  Object.assign(LIC, {known:true, store:!!o.store, owned:!!o.owned, pending:!!o.pending});
+  if (o.price) LIC.price = o.price;
+  LIC.left = TRIAL_DAYS - Math.max(0, (o.now - o.first) / DAY_MS);
+  LIC.locked = LIC.store && !LIC.owned && LIC.left <= 0;
+  renderTrial();
+}
+function renderTrial(){
+  const bar = $('trialBar'); if (!bar) return;
+  const inTrial = LIC.known && LIC.store && !LIC.owned && !LIC.locked;
+  bar.hidden = !inTrial;
+  if (inTrial) {
+    const d = Math.ceil(LIC.left);
+    $('trialText').textContent = LIC.pending ? 'Payment being processed by Google Play…'
+      : `Free trial: ${d} day${d === 1 ? '' : 's'} left. Unlock for ${LIC.price}, one-time.`;
+  }
+  $('pwPrice').textContent = LIC.price;
+}
+function checkLicence(){
+  const L = NP.Licence; if (!L) return Promise.resolve();
+  return L.status().then(o => { takeLicence(o); return o; }).catch(() => {});
+}
+if (NATIVE && NP.Licence) { NP.Licence.cached().then(takeLicence).catch(() => {}); checkLicence(); }
+function paywall(msg){ $('pwMsg').textContent = msg || ''; renderTrial(); show('paywall'); }
+function buyLicence(){
+  const L = NP.Licence; if (!L) return;
+  $('pwMsg').textContent = 'Opening Google Play…';
+  (LIC.price && L.buy ? checkLicence().then(() => L.buy()) : Promise.reject(new Error('not available')))
+    .then(o => {
+      takeLicence(o);
+      if (LIC.owned) { $('pwMsg').textContent = 'Thank you! Route Guard is unlocked.'; setTimeout(() => show(city ? 'home' : 'city'), 1200); setMsg('Route Guard is unlocked. Thank you!'); }
+      else $('pwMsg').textContent = o && o.note === 'cancelled' ? '' : LIC.pending ? 'Payment being processed. It unlocks as soon as Google Play confirms it.'
+        : 'Not paid yet' + (o && o.note ? ': ' + o.note : '.');
+    })
+    .catch(e => { $('pwMsg').textContent = 'Could not open Google Play: ' + ((e && e.message) || e); });
+}
 function nativeSay(text){
   const R = NP.RouteGuard, T = NP.TextToSpeech;
   if (!(R && R.speak) && !T) return;
@@ -2274,6 +2336,7 @@ document.addEventListener('visibilitychange', () => {
 
 function start(bus, sim, cands, chosen){
   if (!cands || !cands.length) return;
+  if (LIC.locked && !sim) { paywall(); return; }
   unlockAudio(); askNotify(); vibrate(100);
   logStart(bus, sim, cands, chosen);
   logEvent('app', NATIVE ? 'Running in the Android app' : 'Running in the web browser (keep the screen on)');
@@ -2323,6 +2386,14 @@ function stop(){
   $('lock').hidden = true; resetHome(); show('home');
 }
 $('btnStart').addEventListener('click', () => findRoute('drive'));
+$('trialBuy').addEventListener('click', () => { if (LIC.owned) return; show('paywall'); buyLicence(); });
+$('pwBuy').addEventListener('click', buyLicence);
+$('pwCheck').addEventListener('click', () => { $('pwMsg').textContent = 'Checking with Google Play…';
+  checkLicence().then(o => { $('pwMsg').textContent = LIC.owned ? 'Purchase found. Route Guard is unlocked.' : LIC.pending ? 'Payment still being processed.'
+    : 'No purchase found on this Google account' + (o && o.note ? ` (${o.note})` : '') + '.';
+    if (LIC.owned) setTimeout(() => show(city ? 'home' : 'city'), 1200); }); });
+$('pwBack').addEventListener('click', () => show(city ? 'home' : 'city'));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && NATIVE && NP.Licence && !S.on) checkLicence(); });
 $('btnSim').addEventListener('click', () => { if (!normBus($('busIn').value) && busList()[0]) $('busIn').value = busList()[0]; findRoute('sim'); });
 $('btnStop').addEventListener('click', stop);
 $('btnNext').addEventListener('click', () => { if (S.route && S.route.charter) { stop(); return; } const sim = !$('sim-tag').hidden; stop(); findRoute(sim ? 'sim' : 'drive'); });
@@ -2359,7 +2430,7 @@ $('btnLock').addEventListener('click', () => { $('lock').hidden = false; });
 })();
 
 saveRoutes(); show(city ? 'home' : 'city');
-window.__rg = {loopRoute, planLoop, standHeading, searchDepots, loadDepots, setDepots: d => { DEPOTS = d; },  intoPlace, nearest, onFix, S, start, guide, tidyMan, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, jogAt, loadTrips, tripText, routes: () => routes, trip: () => trip };
+window.__rg = {LIC, takeLicence, loopRoute, planLoop, standHeading, searchDepots, loadDepots, setDepots: d => { DEPOTS = d; },  intoPlace, nearest, onFix, S, start, guide, tidyMan, chainWays, findManeuvers, roadGuide, makeGuide, roadManeuvers, mergeTangles, cumDist, jogAt, loadTrips, tripText, routes: () => routes, trip: () => trip };
 })();
 </script>
 </body>

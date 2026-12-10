@@ -4,6 +4,7 @@ Run from android-app/ after `npx cap add android`:  python3 ../scripts/patch_and
 - version code from the build number, so a new APK installs over the old one;
 - release signing from the keystore at android/app/release.jks (password in KS_PASS);
 - no code shrinking (keeps every plugin class);
+- Google Play billing for the trial and purchase;
 - a name for the "Route Guard is running" notification channel;
 - an older plugin build file made to work with the current Android build tools.
 """
@@ -30,6 +31,8 @@ def app_gradle(s):
     }
     buildTypes {''', 1)
     s = s.replace("            minifyEnabled false\n", "            minifyEnabled false\n            signingConfig signingConfigs.release\n", 1)
+    # Google Play billing: free trial, then the one-time purchase (native/Licence.java)
+    s = s.replace('dependencies {', "dependencies {\n    implementation 'com.android.billingclient:billing:8.0.0'", 1)
     return s
 edit('android/app/build.gradle', app_gradle)
 
@@ -43,7 +46,7 @@ if "'proguard-android.txt'" in s:
 # Route Guard's own native code (wake lock during a trip, battery settings).
 import shutil
 src_dir = 'android/app/src/main/java/io/github/htkim98debug/routeguard'
-for f in ('MainActivity.java', 'RouteGuardPlugin.java'):
+for f in ('MainActivity.java', 'RouteGuardPlugin.java', 'Licence.java'):
     shutil.copy(os.path.join('native', f), os.path.join(src_dir, f))
 edit('android/app/src/main/AndroidManifest.xml', lambda s: s.replace(
     '<uses-permission android:name="android.permission.INTERNET" />',

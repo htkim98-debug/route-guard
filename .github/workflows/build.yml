@@ -39,7 +39,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apk
-          key: apk-v1-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
+          key: apk-v2-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
 
       - uses: actions/setup-node@v4
         if: steps.apk.outputs.cache-hit != 'true'
@@ -86,8 +86,9 @@ jobs:
           python3 ../scripts/patch_android.py
           npx cap sync android
           cp ../signing/release.jks android/app/release.jks
-          cd android && ./gradlew assembleRelease --no-daemon --stacktrace
+          cd android && ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
           mkdir -p ../../apk && cp app/build/outputs/apk/release/app-release.apk ../../apk/route-guard.apk
+          cp app/build/outputs/bundle/release/app-release.aab ../../apk/route-guard.aab   # for Google Play
           ls -la ../../apk
 
       - name: Keep the new signing key
@@ -102,6 +103,14 @@ jobs:
           name: android-apk
           path: apk/route-guard.apk
           retention-days: 7
+
+      # The file to upload in Google Play Console (Play takes app bundles, not APKs)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: google-play-bundle
+          path: apk/route-guard.aab
+          if-no-files-found: ignore
+          retention-days: 30
 
   build:
     needs: android

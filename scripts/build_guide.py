@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 15.5              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 15.6              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -319,6 +319,7 @@ def tidy_final(man, pts, start=None):
             b1, b2 = line.turn_at(s, 30), line.turn_at(s, 60)
             if b1 * b2 > 0 and 45 <= min(abs(b1), abs(b2)) and max(abs(b1), abs(b2)) <= 160 and (b1 > 0) != (mm.group(1) == "right"):
                 side = "right" if b1 > 0 else "left"
+                p0 = line.at(s); FLIPS.append(f"{p0[0]:.5f},{p0[1]:.5f} {text} -> {side} (line {round(b1)}/{round(b2)})")
                 text = re.sub(r"^turn (left|right)", f"turn {side}", text); dr = side[0]; FLIPPED[0] += 1
         # a bare "go straight" between two turns close on either side, where the line is too coarse to tell
         # (4611 at Campbell Street: round a loop and back out): it says nothing useful and may be a corner
@@ -350,6 +351,7 @@ def tidy_final(man, pts, start=None):
     return same_road(collapse_links(out, line, start), line, start)
 TIDIED = [0]
 FLIPPED = [0]
+FLIPS = []               # turns said the other way round because the route line turns that way (for the log)
 
 def drop_spurs(man, line):
     """The matcher going a few metres into a side street and turning back out ("turn left onto Amber Way",
@@ -636,7 +638,7 @@ def guide_route_1(item):
     """Turn list for one route shape: [[s, dir, text], ...] along the timetable line, plus problems."""
     rid, poly = item
     t0 = time.time()
-    RENAMED_FORKS.clear()
+    RENAMED_FORKS.clear(); FLIPS.clear()
     pts = decode(poly)
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
@@ -827,7 +829,7 @@ def guide_route_1(item):
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
     man = tidy_final(man, pts, first.get("start"))
-    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
+    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
                  "sec": round(time.time() - t0, 2)}
 
 
@@ -1009,6 +1011,9 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     uniq = sorted({x for c in keep.values() for x in c.get("rf", [])})
     print(f"forks onto a newly named big road: {len(uniq)} places")
     for x in uniq[:150]: print(f"  RENAMEDFORK {x}")
+    uniq = sorted({x for c in keep.values() for x in c.get("fl", [])})
+    print(f"turns said the other way round (route line turns the other way): {len(uniq)} places")
+    for x in uniq[:400]: print(f"  FLIP {x}")
     tmp = cache_path + ".tmp"
     with open(tmp, "w") as f: json.dump(keep, f, separators=(",", ":"))
     os.replace(tmp, cache_path)

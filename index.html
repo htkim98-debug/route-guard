@@ -211,7 +211,7 @@ select,input[type=text],input[type=number]{border:1px solid var(--line);backgrou
   <header><h1>Route Guard</h1></header>
   <div class="paywall-body">
     <h2>Your free trial has ended</h2>
-    <p>Keep using Route Guard with a one-time payment. No subscription, and every update is included.</p>
+    <p>You've used your free driving days. Keep using Route Guard with a one-time payment. No subscription, and every update is included.</p>
     <p class="price" id="pwPrice">A$6.99</p>
     <button class="btn go" id="pwBuy">Unlock Route Guard</button>
     <button class="btn" id="pwCheck">Already paid? Check again</button>
@@ -755,26 +755,37 @@ const NP = NATIVE ? (window.Capacitor.Plugins || {}) : {};
 let nativeSpeaking = 0, nativeNotifyReady = false;
 
 /* Free trial and purchase (Google Play installs of the app only; native/Licence.java).
-   7 days from the first time the app is opened, then a one-time purchase unlocks it.
-   The web page and test copies installed from the APK are never limited. */
-const TRIAL_DAYS = 7, DAY_MS = 86400000;
-const LIC = {known:false, store:false, owned:false, pending:false, left:TRIAL_DAYS, price:'A$6.99', locked:false};
+   Free on 3 days the driver actually drives (any number of trips on those days; simulations
+   don't count), for at most 14 days from the first time the app is opened; then a one-time
+   purchase unlocks it. The web page and test copies installed from the APK are never limited. */
+const TRIAL_DRIVE_DAYS = 3, TRIAL_MAX_DAYS = 14, DAY_MS = 86400000;
+const LIC = {known:false, store:false, owned:false, pending:false, left:TRIAL_DRIVE_DAYS, today:false, price:'A$6.99', locked:false};
+function localDay(t){ const d = new Date(t); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`; }
 function takeLicence(o){
   if (!o) return;
   Object.assign(LIC, {known:true, store:!!o.store, owned:!!o.owned, pending:!!o.pending});
   if (o.price) LIC.price = o.price;
-  LIC.left = TRIAL_DAYS - Math.max(0, (o.now - o.first) / DAY_MS);
-  LIC.locked = LIC.store && !LIC.owned && LIC.left <= 0;
+  const days = Array.isArray(o.days) ? o.days : [];
+  LIC.today = days.includes(localDay(o.now));           // already counted: drive all day
+  LIC.left = Math.max(0, TRIAL_DRIVE_DAYS - days.length);
+  const expired = (o.now - o.first) / DAY_MS > TRIAL_MAX_DAYS;
+  LIC.locked = LIC.store && !LIC.owned && !LIC.today && (LIC.left <= 0 || expired);
   renderTrial();
+}
+function useTrialDay(){
+  const L = NP.Licence;
+  if (!(L && L.useDay) || !LIC.store || LIC.owned || LIC.today) return;
+  L.useDay({day: localDay(Date.now())}).then(takeLicence).catch(() => {});
 }
 function renderTrial(){
   const bar = $('trialBar'); if (!bar) return;
   const inTrial = LIC.known && LIC.store && !LIC.owned && !LIC.locked;
   bar.hidden = !inTrial;
   if (inTrial) {
-    const d = Math.ceil(LIC.left);
+    const d = LIC.left;
     $('trialText').textContent = LIC.pending ? 'Payment being processed by Google Play…'
-      : `Free trial: ${d} day${d === 1 ? '' : 's'} left. Unlock for ${LIC.price}, one-time.`;
+      : (LIC.today && !d ? 'Free trial: last driving day today.' : LIC.today ? `Free trial: today + ${d} more driving day${d === 1 ? '' : 's'}.`
+        : `Free trial: ${d} driving day${d === 1 ? '' : 's'} left.`) + ` Unlock for ${LIC.price}, one-time.`;
   }
   $('pwPrice').textContent = LIC.price;
 }
@@ -2337,6 +2348,7 @@ document.addEventListener('visibilitychange', () => {
 function start(bus, sim, cands, chosen){
   if (!cands || !cands.length) return;
   if (LIC.locked && !sim) { paywall(); return; }
+  if (!sim) useTrialDay();
   unlockAudio(); askNotify(); vibrate(100);
   logStart(bus, sim, cands, chosen);
   logEvent('app', NATIVE ? 'Running in the Android app' : 'Running in the web browser (keep the screen on)');

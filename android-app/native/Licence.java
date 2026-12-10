@@ -22,12 +22,15 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 
 /**
  * Free trial and the one-time Google Play purchase that unlocks Route Guard.
- * - The trial starts the first time the app is opened (kept in the app's settings, which Android
- *   backs up, so reinstalling on the same Google account keeps the same start date).
+ * - The trial is a number of driving days (the page decides how many); each day a real trip starts
+ *   is recorded here, with the first time the app was opened. Kept in the app's settings, which
+ *   Android backs up, so reinstalling on the same Google account keeps them.
  * - The purchase is the one-time product PRODUCT in Play Console; its price is set there.
  * - Only installs from Google Play are limited; test copies installed from the APK are not.
  */
@@ -72,6 +75,9 @@ public class Licence extends Plugin {
         o.put("first", p.getLong("first", System.currentTimeMillis()));
         o.put("now", System.currentTimeMillis());
         o.put("owned", p.getBoolean("owned", false));
+        com.getcapacitor.JSArray days = new com.getcapacitor.JSArray();
+        for (String d : p.getStringSet("days", Collections.emptySet())) days.put(d);
+        o.put("days", days);
         o.put("pending", p.getBoolean("pending", false));
         o.put("price", product != null && product.getOneTimePurchaseOfferDetails() != null
             ? product.getOneTimePurchaseOfferDetails().getFormattedPrice() : null);
@@ -152,6 +158,16 @@ public class Licence extends Plugin {
 
     @PluginMethod
     public void cached(PluginCall call) { call.resolve(state(null)); }
+
+    /** A real trip started today ("day" = the phone's local date, e.g. 2026-12-10). */
+    @PluginMethod
+    public void useDay(PluginCall call) {
+        String day = call.getString("day", "");
+        SharedPreferences p = prefs();
+        Set<String> days = new HashSet<>(p.getStringSet("days", Collections.emptySet()));
+        if (!day.isEmpty() && days.add(day)) p.edit().putStringSet("days", days).apply();
+        call.resolve(state(null));
+    }
 
     @PluginMethod
     public void buy(PluginCall call) {

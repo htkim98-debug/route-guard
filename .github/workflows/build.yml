@@ -267,6 +267,11 @@ jobs:
           cp index.html sw.js site/
           touch site/.nojekyll
 
+      - name: PROBE 600 line at Boundary Road
+        run: |
+          python3 scripts/probe600.py 600 601 || true
+          exit 1
+
       # ---- Turn guidance for every route, worked out here once instead of on the phone while driving,
       # ---- and a check of every route against the road map (report: job summary + guide-report artifact).
       # ---- If any of this fails, the app is still published and works out turns on the phone as before.

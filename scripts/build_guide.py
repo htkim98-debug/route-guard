@@ -368,7 +368,7 @@ def drop_lane_keeps(man, line):
     onto Old Northern Road", on a road with no other way to go). It only muddles the turn, so only the turn is
     said. Chains of such keeps go too. Motorway exits and ramps ("keep left to take exit 12") stay."""
     keep_re = re.compile(r"^keep (left|right) to (stay on|take) ", re.I)
-    road_re = re.compile(r"\b(exit|ramp|toward|motorway|freeway|highway|tollway|tunnel|bridge|M\d+)\b", re.I)
+    road_re = re.compile(r"\b(exit|toward|motorway|freeway|highway|tollway|tunnel|bridge|M\d+)\b|ramp\b|slip ?(lane|road)", re.I)   # (offramp, onramp too)
     out, nxt = [], None                  # going backwards: nxt = the next maneuver that is kept
     for i in range(len(man) - 1, -1, -1):
         m = man[i]

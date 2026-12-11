@@ -317,6 +317,7 @@ select,input[type=text],input[type=search],input[type=number]{border:1px solid v
       <p class="hint" id="logMeta"></p>
       <div class="row">
         <button class="btn primary" id="logCopy">Copy log</button>
+        <button class="btn" id="logCopyEv">Copy events only</button>
         <button class="btn" id="logShare">Share log</button>
         <button class="btn" id="logDel">Delete this trip</button>
       </div>
@@ -2006,10 +2007,11 @@ function openLog(t){
     if (pts.length) logMap.fitBounds(pts, {padding: [20, 20]}); else logMap.setView([city.lat, city.lon], 11);
   }, 50);
 }
-function tripText(t){
+function tripText(t, eventsOnly){
   const L1 = [`Route Guard trip log (app ${t.app})`, tripTitle(t), tripMeta(t).text,
     `Directions loaded: ${t.dirs.join(' / ') || '-'} · alert distance ${t.thr} m`, '', 'EVENTS (time, lat,lon, kind, text)'];
   t.ev.forEach(e => L1.push(`${hhmmss(e.t)}  ${e.la != null ? e.la + ',' + e.lo : '-'}  ${(KIND[e.k] || e.k).toUpperCase()}  ${e.x}`));
+  if (eventsOnly) { L1.push('', `(GPS track left out: ${t.tr.length} points)`); return L1.join('\n'); }
   L1.push('', 'GPS TRACK (seconds from start, lat, lon, metres from route, GPS accuracy m, km/h)');
   t.tr.forEach(p => L1.push(`${p[2]},${p[0]},${p[1]},${p[3] ?? ''},${p[4]},${p[5] ?? ''}`));
   return L1.join('\n');
@@ -2036,9 +2038,12 @@ document.querySelector('#home header h1').addEventListener('click', () => {
 });
 $('logsBack').addEventListener('click', () => { if (!$('logDetail').hidden) showLogs(); else show('home'); });
 $('logShare').addEventListener('click', () => openTrip && shareTrip(openTrip));
-$('logCopy').addEventListener('click', async () => {
+// "Copy events only": what the app said and did, without the long GPS track (shorter to paste)
+$('logCopy').addEventListener('click', () => copyTrip(false));
+$('logCopyEv').addEventListener('click', () => copyTrip(true));
+async function copyTrip(eventsOnly){
   if (!openTrip) return;
-  const text = tripText(openTrip), msg = $('logShareMsg');
+  const text = tripText(openTrip, eventsOnly), msg = $('logShareMsg');
   let ok = false;
   try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {}
   if (!ok) {                                            // older browsers: copy through a hidden text box
@@ -2050,7 +2055,7 @@ $('logCopy').addEventListener('click', async () => {
   }
   msg.textContent = ok ? 'Copied. Paste it into the chat (press and hold, then Paste).' : 'Could not copy. Use Share log instead.';
   if (ok) vibrate(60);
-});
+}
 $('logDel').addEventListener('click', () => {
   if (!openTrip || !confirm('Delete this trip log?')) return;
   store.set(LOG_KEY, loadTrips().filter(t => t.id !== openTrip.id)); showLogs();

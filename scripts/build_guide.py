@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 16.0              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 16.1              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -361,20 +361,26 @@ FLIPS = []               # turns said the other way round because the route line
 KEEP_GAP = 150           # a "keep left/right to stay on" this close before a real turn is left out
 
 def drop_lane_keeps(man, line):
-    """A "keep left/right to stay on X" just before a real turn: the road map saying which way past a
-    lane that splits off, where the bus turns at the junction just after anyway (660 on Showground Road:
-    "keep right to stay on Showground Road, then turn left onto Pennant Street", where the bus is in the
-    left lanes to turn left). It only muddles the turn, so only the turn is said."""
-    out = []
-    for i, m in enumerate(man):
+    """"Keep left/right to stay on X" or "keep left/right to take Y" just before a real turn: the road map saying
+    which way past a lane or slip road that splits off, where the bus turns at the junction just after anyway
+    (660 on Showground Road: "keep right to stay on Showground Road, then turn left onto Pennant Street"; 600 at
+    Castle Hill: "keep right to stay on Terminus Street, then keep right to take Cecil Avenue", then "turn left
+    onto Old Northern Road", on a road with no other way to go). It only muddles the turn, so only the turn is
+    said. Chains of such keeps go too. Motorway exits and ramps ("keep left to take exit 12") stay."""
+    keep_re = re.compile(r"^keep (left|right) to (stay on|take) ", re.I)
+    road_re = re.compile(r"\b(exit|ramp|toward|motorway|freeway|highway|tollway|tunnel|bridge|M\d+)\b", re.I)
+    out, nxt = [], None                  # going backwards: nxt = the next maneuver that is kept
+    for i in range(len(man) - 1, -1, -1):
+        m = man[i]
         nx = man[i + 1] if i + 1 < len(man) else None
-        if (nx and re.match(r"^keep (left|right) to stay on ", m[2], re.I) and 0 <= nx[0] - m[0] <= KEEP_GAP
-                and re.match(r"^(turn|bear) (left|right)\b", nx[2], re.I)):
+        if (nx and nxt and keep_re.match(m[2]) and not road_re.search(m[2]) and 0 <= nx[0] - m[0] <= KEEP_GAP
+                and 0 <= nxt[0] - m[0] <= KEEP_CHAIN and re.match(r"^(turn|bear) (left|right)\b", nxt[2], re.I)):
             # (not before a sharp turn: keeping one side there can be how the bus gets round to it)
-            p0 = line.at(m[0]); KEEPDROPS.append(f"{p0[0]:.5f},{p0[1]:.5f} {m[2]} -> {nx[2]} ({round(nx[0] - m[0])} m)")
+            p0 = line.at(m[0]); KEEPDROPS.append(f"{p0[0]:.5f},{p0[1]:.5f} {m[2]} -> {nxt[2]} ({round(nxt[0] - m[0])} m)")
             continue
-        out.append(m)
-    return out
+        out.append(m); nxt = m
+    return out[::-1]
+KEEP_CHAIN = 300         # metres: keeps in a row before a turn, all within this distance of it
 KEEPDROPS = []           # "keep ... to stay on" left out before a turn (for the log)
 
 def drop_spurs(man, line):

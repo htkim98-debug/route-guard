@@ -962,9 +962,18 @@ function beep(times = 3){
   }
   return times*350;
 }
+const laterSays = [];
+function sayLater(job){ const i = laterSays.indexOf(job); if (i < 0) return; laterSays.splice(i, 1); nativeSay(job.text); }
+function sayDue(){ const now = Date.now(); laterSays.filter(j => j.at <= now).forEach(sayLater); }
 function say(text, delay = 0){
   logEvent('voice', text);
-  if (NATIVE && (NP.TextToSpeech || NP.RouteGuard)) { if (delay) setTimeout(() => nativeSay(text), delay); else nativeSay(text); return; }
+  if (NATIVE && (NP.TextToSpeech || NP.RouteGuard)) {
+    if (!delay) { nativeSay(text); return; }
+    // said after the warning beeps: by its timer, or by the next GPS fix if the page's timers stand still
+    // (screen off), whichever comes first
+    const job = {text, at: Date.now() + delay}; laterSays.push(job);
+    setTimeout(() => sayLater(job), delay); return;
+  }
   if (!('speechSynthesis' in window)) return;
   setTimeout(() => {
     try {
@@ -1753,9 +1762,8 @@ async function busRoute(stops, heading){
     return l;
   });
   const req = {locations, costing: 'bus', costing_options: {bus: size}, units: 'kilometers', language: 'en-US'};
-  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 20000);
   try {
-    const res = await fetch(ROUTER_URL, {method: 'POST', body: JSON.stringify(req), signal: ctl.signal});
+    const res = await mapGet(ROUTER_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), 20000, {url: ROUTER_URL, body: JSON.stringify(req)});
     const j = await res.json().catch(() => ({}));
     if (!res.ok || !j.trip) throw new Error(j.error || ('router ' + res.status));
     const legs = j.trip.legs, R = roadManeuvers(legs);
@@ -1767,7 +1775,7 @@ async function busRoute(stops, heading){
     return {id: 'charter-' + Date.now(), charter: true, bus: 'Charter', dest: to.name.split(',')[0], pts: R.pts, _cum: R.cum,
       road: {man: R.man}, stops: stops.map((st, k) => Object.assign({}, st, {s: stopS[k]})),
       km: j.trip.summary.length, min: Math.round(j.trip.summary.time / 60)};
-  } finally { clearTimeout(timer); }
+  } finally {}
 }
 async function planCharter(){
   for (let i = 1; i < chStops.length; i++) {
@@ -2137,6 +2145,31 @@ function decodePoly6(str){
   return pts;
 }
 const netError = e => e instanceof TypeError || (e && e.name === 'AbortError');   // no answer (not "no route")
+/* Map server requests made while driving (the way back, a charter's new route). In the Android app these go
+   through the phone itself (CapacitorHttp), not the web page: with the screen off or the phone in a pocket the
+   page's own requests and timers stand still until the screen comes back on (600, 549, 3103: the way back
+   was only "not found" an hour later, when the driver opened the app). Same answer shape as fetch. */
+async function pageGet(url, ms, opts){
+  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), ms);
+  try { return await fetch(opts && opts.body ? opts.url : url, Object.assign({signal: ctl.signal}, opts && opts.body ? {method: 'POST', body: opts.body} : {})); }
+  finally { clearTimeout(timer); }
+}
+async function mapGet(url, ms, opts){
+  const H = NATIVE && NP.CapacitorHttp;
+  if (!H || mapGet.pageOnly) return pageGet(url, ms, opts);
+  let r;
+  try { r = await H.request({url, method: 'GET', connectTimeout: ms, readTimeout: ms, responseType: 'json'}); }
+  catch (e) {
+    const m = String((e && e.message) || e);
+    if (/time ?out|timed out/i.test(m)) { const a = new Error('no answer in time'); a.name = 'AbortError'; throw a; }
+    // the phone's request failed for another reason (e.g. an older app): the page's own request, as before
+    if (!mapGet.failed) { mapGet.failed = true; logEvent('app', 'Request through the phone failed (' + m + '): using the page instead'); }
+    return pageGet(url, ms, opts);
+  }
+  let d = r.data;
+  if (typeof d === 'string') { try { d = JSON.parse(d); } catch (e) { d = {}; } }
+  return {ok: r.status >= 200 && r.status < 300, status: r.status, json: async () => d || {}};
+}
 const lowerFirst = t => t.charAt(0).toLowerCase() + t.slice(1);
 function pointAlong(r, s){
   const c = routeCum(r), P = r.pts; s = Math.max(0, Math.min(s, c[c.length-1]));
@@ -2168,13 +2201,9 @@ async function quickestRejoin(from, size, lat, lon){
     return {lat: +p[0].toFixed(6), lon: +p[1].toFixed(6), heading: Math.round((bearing(a[0], a[1], b[0], b[1]) + 360) % 360), heading_tolerance: 45};
   });
   const req = {sources: [from], targets, costing: 'bus', costing_options: {bus: size}, units: 'kilometers'};
-  const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 10000);
-  let j;
-  try {
-    const res = await fetch(MATRIX_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), {signal: ctl.signal});
-    if (!res.ok) throw new Error('matrix ' + res.status);
-    j = await res.json();
-  } finally { clearTimeout(timer); }
+  const res = await mapGet(MATRIX_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), 10000);
+  if (!res.ok) throw new Error('matrix ' + res.status);
+  const j = await res.json();
   const row = (j.sources_to_targets || [])[0] || [];
   let best = null;
   row.forEach((x, k) => {
@@ -2201,7 +2230,7 @@ async function planDetour(lat, lon){
        bus is on a motorway or bridge next to the route), further along instead; never a silly detour. */
     let pick = null;
     try { pick = await quickestRejoin(from, size, lat, lon); }
-    catch (e) { logEvent('detour', 'Quickest rejoin point not found (' + (e && e.name === 'AbortError' ? 'no answer in time' : (e && e.message) || e) + ')'); }
+    catch (e) { if (S.offRoute && !S.finished) logEvent('detour', 'Quickest rejoin point not found (' + (e && e.name === 'AbortError' ? 'no answer in time' : (e && e.message) || e) + ')'); }
     if (!S.offRoute || S.finished) return;
     const tries = [...(pick ? [{...pick, quick: true}] : []),
       ...[REJOIN_AHEAD, 1200, 2500].map(ahead => ({tgt: rejoinTarget(lat, lon, ahead), ahead}))];
@@ -2209,13 +2238,9 @@ async function planDetour(lat, lon){
       const tgt = t.tgt, to = {lat: +tgt[0].toFixed(6), lon: +tgt[1].toFixed(6)};
       if (t.heading != null) { to.heading = t.heading; to.heading_tolerance = 45; }
       const req = {locations: [from, to], costing: 'bus', costing_options: {bus: size}, units: 'kilometers', language: 'en-US'};
-      const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 10000);
-      let j;
-      try {
-        const res = await fetch(ROUTER_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), {signal: ctl.signal});
-        if (!res.ok) { if (t.quick) { logEvent('detour', 'Way to the quickest rejoin point not found (router ' + res.status + ')'); continue; } throw new Error('router ' + res.status); }
-        j = await res.json();
-      } finally { clearTimeout(timer); }
+      const res = await mapGet(ROUTER_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), 10000);
+      if (!res.ok) { if (t.quick) { logEvent('detour', 'Way to the quickest rejoin point not found (router ' + res.status + ')'); continue; } throw new Error('router ' + res.status); }
+      const j = await res.json();
       const leg = j.trip && j.trip.legs && j.trip.legs[0];
       if (!S.offRoute || S.finished) return;
       if (!leg) { if (t.quick) continue; return; }
@@ -2313,6 +2338,7 @@ function finishTrip(){
 }
 
 function onFix(lat, lon, acc, speed, heading){
+  sayDue();
   const tp = logFix(lat, lon, acc, speed);
   if (S.finished) return;
   const thr = settings.thr;
@@ -2429,7 +2455,9 @@ function onFix(lat, lon, acc, speed, heading){
     planDetour(lat, lon);
   } else if (S.offRoute) {
     if (S.underCount >= CONFIRM_FIXES) { S.offRoute = false; S.detour = null; setView('on'); logEvent('on', 'Back on route'); backOnRouteAlert(); }
-    else if (now - S.lastAlert >= settings.rep*1000 && !(S.detour && S.detour.s != null && S.detour.offCount === 0)) {
+    // no repeat once the bus is back within the alert distance (600: "You are 0 metres off the route"),
+    // only "Back on route" once that is sure
+    else if (now - S.lastAlert >= settings.rep*1000 && nb.d > thr && !(S.detour && S.detour.s != null && S.detour.offCount === 0)) {
       S.lastAlert = now;     // (no repeat while the driver is following the directions back)
       offRouteAlert(nb.d, sideOf(lat, lon, nb), S.detour ? detourInstruction(S.detour) : null);
     }
@@ -2539,7 +2567,8 @@ function startGps(sim, chosen, cands){
     if (NP.RouteGuard && NP.RouteGuard.ping) S.pingT = setInterval(() => NP.RouteGuard.ping({note: `${document.visibilityState} fixes ${trip ? trip.tr.length : 0}`}).catch(() => {}), 5000);
     if (NP.RouteGuard) NP.RouteGuard.startTrip().then(st =>
       logEvent('app', `Screen-off mode: CPU kept awake ${st.awake ? 'yes' : 'NO'}, battery limits ${st.batteryFree ? 'off' : 'ON (set Battery to Unrestricted)'}` +
-        (st.voice ? `, voice ${st.voice}, media volume ${st.mediaVol}, alarm volume ${st.alarmVol}` : ''))).catch(() => {});
+        (st.voice ? `, voice ${st.voice}, media volume ${st.mediaVol}, alarm volume ${st.alarmVol}` : '') +
+        `, way back searched by the phone ${NP.CapacitorHttp ? 'yes' : 'NO'}`)).catch(() => {});
     else logEvent('app', 'Old app version: install the new one for screen-off use');
     S.nwatch = nativeWatch(
       l => onFix(l.latitude, l.longitude, l.accuracy, l.speed, l.bearing),

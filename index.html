@@ -2309,6 +2309,7 @@ function detourGuide(lat, lon, speed){
    leaving the line (e.g. driving past the final stop to the layover) ends the trip instead of
    sounding off-route alarms. */
 const START_GO = 150, START_FREE = 1500;   // metres: forward progress / any driving that starts the alarms
+const CORNER_ALONG = 80, CORNER_NEAR = 60;   // metres: a sharp corner of the line this close counts (see thrHere)
 const PARALLEL_MAX = 50;  // metres: still "on route" when moving alongside it (wide roads)
 const END_ZONE = 250;     // metres before the end of the route
 const MIN_TRAVEL = 300;   // must have driven this far along the route first (loop routes start where they end)
@@ -2365,10 +2366,17 @@ function onFix(lat, lon, acc, speed, heading){
      changes direction or moves further away, and is still caught. */
   /* At roundabouts and sharp corners the bus sweeps wider than the route line, which cuts through
      the middle (3103 at the Rouse Road roundabout, 21 m): 10 m more room there only. */
+  /* Big junctions: the route line can turn the corner up to 40-50 m away from where buses really turn (600 from
+     Pennant Hills Road into Boundary Road: the line turns 45 m early, the bus was 38 m off while turning).
+     Within 60 m of a sharp corner of the line: 25 m more room. A bus that misses the turn is still caught,
+     once it is 60 m past the corner. */
   const thrHere = (() => {
     if (nb.d <= thr || !nb.r || !nb.r.pts || nb.i == null) return thr;
-    const c = routeCum(nb.r), j = Math.min(nb.i, c.length - 2), sNow = c[j] + (nb.t || 0) * (c[j+1] - c[j]);
-    return Math.max(Math.abs(turnAt(nb.r.pts, c, sNow, 25)), Math.abs(turnAt(nb.r.pts, c, sNow, 40))) >= 45 ? thr + 10 : thr;
+    const P = nb.r.pts, c = routeCum(nb.r), j = Math.min(nb.i, c.length - 2), sNow = c[j] + (nb.t || 0) * (c[j+1] - c[j]);
+    let k = j; while (k > 0 && sNow - c[k] < CORNER_ALONG) k--;
+    for (; k < P.length - 1 && c[k] - sNow < CORNER_ALONG; k++)
+      if (Math.abs(turnAt(P, c, c[k], 25)) >= 45 && dist(lat, lon, P[k][0], P[k][1]) <= CORNER_NEAR) return thr + 25;
+    return Math.max(Math.abs(turnAt(P, c, sNow, 25)), Math.abs(turnAt(P, c, sNow, 40))) >= 45 ? thr + 10 : thr;
   })();
   // A poor fix (± over 10 m) can put the bus that much further from the line than it is: allow for it
   // (635 at Cherrybrook, 27 m off at ± 21 m while creeping up to a roundabout)

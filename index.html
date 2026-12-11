@@ -31,6 +31,7 @@ button,select,input{font:inherit}
 .btn:disabled{opacity:.45}
 header{display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top,0px)) max(16px,env(safe-area-inset-right,0px)) 10px max(16px,env(safe-area-inset-left,0px));background:var(--ink);color:var(--bg)}
 header h1{font-size:20px;margin:0;letter-spacing:.02em}
+#home header h1{cursor:pointer;-webkit-tap-highlight-color:transparent}
 header small{opacity:.75}
 header .btn{margin-left:auto;background:transparent;color:var(--bg);border-color:rgba(255,255,255,.35)}
 label{font-size:13px;color:var(--muted);font-weight:600;text-transform:uppercase;letter-spacing:.05em}
@@ -656,6 +657,7 @@ async function pickDir(bus, all, r){
   let h = null;      // no fix within 5 s: just start, as before
   try { h = await Promise.race([hereNow(), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 5000))]); } catch (e) {}
   delete $('toStart').dataset.busy; $('dirHint').textContent = hint;
+  if ($('dirPanel').hidden || $('home').hidden) return;      // driver went back while we checked: start nothing
   const d = h ? nearest(r.pts, h[0], h[1]).d : 0;
   if (!h || d <= TO_START_M) { start(bus, false, all, r); return; }
   const s0 = r.pts[0], far = dist(h[0], h[1], s0[0], s0[1]);
@@ -669,6 +671,7 @@ async function goToStart(){
   $('tsGo').disabled = true; $('tsMsg').textContent = 'Finding a bus route to the start…'; unlockAudio();
   try {
     const nr = await busRoute([{lat: t.h[0], lon: t.h[1], name: 'Here'}, startStop(t.bus, t.r)], t.h[2]);
+    if (tsPick !== t) return;                                  // driver went back while the route was found
     nr.dest = `the start of bus ${t.bus}`; nr.then = {bus: t.bus, cands: t.all, chosen: t.r};
     $('toStart').hidden = true; tsPick = null;
     start(t.bus, false, [nr], nr);
@@ -2032,7 +2035,10 @@ async function shareTrip(t){
 }
 // Hidden on purpose (a tool for finding problems, not for everyday use): tap the "Route Guard" title 5 times.
 let titleTaps = [];
+// One tap on the title: back to the first home screen (bus number box), from the direction list or the to-start offer.
 document.querySelector('#home header h1').addEventListener('click', () => {
+  if (!$('dirPanel').hidden) { resetHome(); setMsg(''); }
+  window.scrollTo({top: 0, behavior: 'smooth'});
   const now = Date.now(); titleTaps = titleTaps.filter(t => now - t < 3000); titleTaps.push(now);
   if (titleTaps.length >= 5) { titleTaps = []; vibrate(60); showLogs(); }
 });

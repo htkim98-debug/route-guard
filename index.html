@@ -2312,6 +2312,7 @@ const START_GO = 150, START_FREE = 1500;   // metres: forward progress / any dri
 const CORNER_ALONG = 80, CORNER_NEAR = 60;   // metres: a sharp corner of the line this close counts (see thrHere)
 const PARALLEL_MAX = 50;  // metres: still "on route" when moving alongside it (wide roads)
 const END_ZONE = 250;     // metres before the end of the route
+const END_STAND = 150, END_WAIT = 120000;   // standing this close to the end for 2 min ends the trip
 const MIN_TRAVEL = 300;   // must have driven this far along the route first (loop routes start where they end)
 function routeCum(r){ return r._cum || (r._cum = cumDist(r.pts)); }
 function atRouteEnd(lat, lon, margin){
@@ -2453,7 +2454,12 @@ function onFix(lat, lon, acc, speed, heading){
     S.lastOn = [lat, lon];
     if (!S.nearEnd && S.travelled >= MIN_TRAVEL && atRouteEnd(lat, lon, END_ZONE)) S.nearEnd = true;
   }
-  if (S.nearEnd && (nb.d > thr || atRouteEnd(lat, lon, 15))) { finishTrip(); return; }
+  // Standing at the terminus: the stand can be short of where the route line ends (660 at Parramatta, 86 m).
+  // Still for END_WAIT within END_STAND of the end: the trip is over.
+  if (S.nearEnd && speed != null && isFinite(speed) && speed < 1.5 && atRouteEnd(lat, lon, END_STAND)) {
+    if (!S.endStillAt) S.endStillAt = Date.now();
+  } else S.endStillAt = 0;
+  if (S.nearEnd && (nb.d > thr || atRouteEnd(lat, lon, 15) || (S.endStillAt && Date.now() - S.endStillAt >= END_WAIT))) { finishTrip(); return; }
 
   const now = Date.now();
   if (!S.offRoute && S.overCount >= CONFIRM_FIXES) {

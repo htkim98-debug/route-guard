@@ -1623,6 +1623,12 @@ function depotWords(d){
   for (const g of FIRM_ALIASES) if (g.some(a => new RegExp('\\b' + a.replace(/[-]/g, '\\-') + '\\b').test(t))) t += ' ' + g.join(' ');
   return t;
 }
+/* A depot's way in (where drivers told us, e.g. CDC Dural off New Line Road), for a place picked before it
+   was known or saved in the recent list: the bus is routed in through that gate, not to the nearest road. */
+function depotGate(lat, lon){
+  const d = (DEPOTS || []).find(d => d.e && Math.abs(d.lat - lat) < 0.004 && Math.abs(d.lon - lon) < 0.005);
+  return d ? {lat: d.e[0], lon: d.e[1], heading: d.e[2]} : null;
+}
 function searchDepots(q){
   if (!DEPOTS || !DEPOTS.length) return [];
   const words = q.toLowerCase().replace(/\bdepot\b/g, ' ').split(/[^a-z0-9-]+/).filter(Boolean);
@@ -1630,7 +1636,8 @@ function searchDepots(q){
   const c = city || {lat: -33.87, lon: 151.21};
   return DEPOTS.filter(d => { const t = depotWords(d); return words.every(w => new RegExp('\\b' + w.replace(/-/g, '\\-')).test(t)); })
     .map(d => ({title: /depot/i.test(d.n) ? d.n : `${d.n} depot`, sub: [d.o, d.s, 'bus depot'].filter(Boolean).join(', '),
-                lat: d.lat, lon: d.lon, far: Math.hypot(d.lat - c.lat, (d.lon - c.lon) * 0.83)}))
+                lat: d.e ? d.e[0] : d.lat, lon: d.e ? d.e[1] : d.lon, heading: d.e ? d.e[2] : null,
+                far: Math.hypot(d.lat - c.lat, (d.lon - c.lon) * 0.83)}))
     .sort((a, b) => a.far - b.far).slice(0, 4);
 }
 async function photon(q, bbox, c){
@@ -1646,8 +1653,8 @@ async function searchPlaces(q){
   const c = city || {lat: -33.87, lon: 151.21};
   const d = (CITY_SPAN[city && city.id] || 0.45) + 0.3;
   const near = [c.lon - d*1.2, c.lat - d, c.lon + d*1.2, c.lat + d].map(x => x.toFixed(4)).join(',');
-  const [a, b] = await Promise.allSettled([photon(q, near, c), photon(q, AU_BBOX, c)]);
-  if (a.status === 'rejected' && b.status === 'rejected') throw a.reason;
+  const [a, b] = await Promise.allSettled([photon(q, near, c), photon(q, AU_BBOX, c), loadDepots()]);
+  if (a.status === 'rejected' && b.status === 'rejected' && !searchDepots(q).length) throw a.reason;
   const out = [];
   for (const pl of [...(a.value || []).map(x => Object.assign(x, {near: true})), ...(b.value || [])]) {
     if (out.some(x => x.title === pl.title && Math.abs(x.lat - pl.lat) < 0.003 && Math.abs(x.lon - pl.lon) < 0.003)) continue;
@@ -1660,7 +1667,11 @@ async function searchPlaces(q){
     const t = (pl.title + ' ' + pl.sub).toLowerCase(), sub = pl.sub.toLowerCase();
     return words.filter(w => t.includes(w)).length + (words.some(w => w.length > 3 && sub.includes(w)) ? 1 : 0) + (pl.near ? 1 : 0);
   };
-  return out.map((pl, i) => [score(pl), i, pl]).sort((x, y) => y[0] - x[0] || x[1] - y[1]).slice(0, 6).map(x => x[2]);
+  const online = out.map((pl, i) => [score(pl), i, pl]).sort((x, y) => y[0] - x[0] || x[1] - y[1]).slice(0, 6).map(x => x[2]);
+  // the bus depots list first ("CDC Dural"): it has the gate buses go in at, where drivers told us; the map
+  // search's own entry for the same depot (its middle) is left out
+  const own = searchDepots(q);
+  return own.concat(online.filter(p => !own.some(o => Math.abs(o.lat - p.lat) < 0.004 && Math.abs(o.lon - p.lon) < 0.005 && /depot/i.test(p.title)))).slice(0, 8);
 }
 const BUS_RE = /^[a-z]{0,2}\d{1,4}[a-z]{0,2}$/i;
 /* the start of each direction of a bus route, as places for the To box (604 inbound start, outbound start) */
@@ -1709,7 +1720,8 @@ function renderStops(){
           const sm = document.createElement('small'); sm.textContent = pl.sub; b.append(t, sm);
           b.addEventListener('click', () => {
             Object.assign(st, {name: pl.then ? pl.title + ', ' + pl.sub.split(' · ')[0] : pl.title + (pl.sub ? ', ' + pl.sub.split(',')[0] : ''),
-              lat: pl.lat, lon: pl.lon, here: false, heading: pl.heading != null ? pl.heading : null, then: pl.then || null});
+              lat: pl.lat, lon: pl.lon, here: false, heading: pl.heading != null ? pl.heading : null, then: pl.then || null},
+              pl.heading == null && /depot/i.test(pl.title) ? depotGate(pl.lat, pl.lon) || {} : {});
             inp.value = st.name; sug.hidden = true; clearRoute();
           });
           sug.appendChild(b);
@@ -1735,13 +1747,17 @@ function renderRecent(){
   $('chRecentBox').hidden = !list.length;
   list.forEach(pl => {
     const b = document.createElement('button'); b.className = 'chip'; b.textContent = pl.name;
-    b.addEventListener('click', () => { Object.assign(chStops[chStops.length-1], {name: pl.name, lat: pl.lat, lon: pl.lon, here: false}); clearRoute(); renderStops(); });
+    b.addEventListener('click', () => {
+      Object.assign(chStops[chStops.length-1], {name: pl.name, lat: pl.lat, lon: pl.lon, here: false, heading: pl.heading != null ? pl.heading : null, then: null},
+                    /depot/i.test(pl.name) ? depotGate(pl.lat, pl.lon) || {} : {});
+      clearRoute(); renderStops();
+    });
     box.appendChild(b);
   });
 }
 function saveRecent(){
   let list = store.get('rg.charter.recent', []);
-  chStops.slice(1).filter(st => !st.then).forEach(st => { list = [{name: st.name, lat: st.lat, lon: st.lon}].concat(list.filter(x => x.name !== st.name)); });
+  chStops.slice(1).filter(st => !st.then).forEach(st => { list = [{name: st.name, lat: st.lat, lon: st.lon, heading: st.heading != null ? st.heading : null}].concat(list.filter(x => x.name !== st.name)); });
   store.set('rg.charter.recent', list.slice(0, 8));
 }
 function hereNow(){
@@ -1761,11 +1777,20 @@ async function busRoute(stops, heading){
     if (st.via) l.type = 'through';                   // pass by, no stop and no turning back there
     return l;
   });
-  const req = {locations, costing: 'bus', costing_options: {bus: size}, units: 'kilometers', language: 'en-US'};
-  try {
+  const ask = async locs => {
+    const req = {locations: locs, costing: 'bus', costing_options: {bus: size}, units: 'kilometers', language: 'en-US'};
     const res = await mapGet(ROUTER_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), 20000, {url: ROUTER_URL, body: JSON.stringify(req)});
     const j = await res.json().catch(() => ({}));
     if (!res.ok || !j.trip) throw new Error(j.error || ('router ' + res.status));
+    return j;
+  };
+  try {
+    let j;
+    try { j = await ask(locations); }
+    catch (e) {                     // a way in (depot gate) the map can't reach heading that way: route without it
+      if (e.name === 'AbortError' || !locations.some((l, i) => i > 0 && l.heading != null)) throw e;
+      j = await ask(locations.map((l, i) => { if (i === 0) return l; const c = Object.assign({}, l); delete c.heading; delete c.heading_tolerance; return c; }));
+    }
     const legs = j.trip.legs, R = roadManeuvers(legs);
     let off = 0; const stopS = [0];                          // distance along the route of each stop
     legs.forEach(leg => { off += decodePoly6(leg.shape).length; stopS.push(R.cum[Math.min(off - 1, R.cum.length - 1)]); });

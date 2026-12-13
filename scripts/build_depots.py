@@ -199,7 +199,7 @@ def add_extra(found):
     for x in [x for x in found if any(g in f"{x['n']} {x['s']}".lower() for g in gone) and FIRM.search(f"{x['n']} {x['o']}")]:
         found.remove(x); print(f"EXTRA {x['n']}: closed, left out")
     for d in extra:
-        if "closed" in d: continue
+        if "closed" in d or "no" not in d: continue
         ll = find_address(d)
         if not ll: continue
         near = [x for x in found if abs(x["lat"] - ll[0]) < 0.004 and abs(x["lon"] - ll[1]) < 0.005]
@@ -210,6 +210,15 @@ def add_extra(found):
             print(f"EXTRA {d['n']}: on the map already as {x['n']} ({x['o']}, {x['s']})"); continue
         found.append({"n": d["n"], "o": d["o"], "s": d["s"], "lat": ll[0], "lon": ll[1]})
         print(f"EXTRA {d['n']}: added at {ll[0]},{ll[1]} ({d['no']} {d['street']}, {d['s']})")
+    # The gate a bus drives in at, where drivers have told us (depots_extra.json "entry": [lat, lon, heading]).
+    # A charter is routed to it, heading in, instead of to the middle of the depot: the road nearest the
+    # middle can be an exit-only gate (CDC Dural: the way in is off New Line Road, after the roundabout).
+    for d in extra:
+        e = d.get("entry")
+        if not e: continue
+        near = [x for x in found if abs(x["lat"] - e[0]) < 0.004 and abs(x["lon"] - e[1]) < 0.005]
+        for x in near: x["e"] = [round(e[0], 6), round(e[1], 6), int(e[2])]
+        print(f"ENTRY {d['n']}: way in at {e[0]},{e[1]} heading {e[2]} for {[x['n'] for x in near] or 'no depot found'}")
 
 
 def main(src, out):

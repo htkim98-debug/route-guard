@@ -367,6 +367,11 @@ jobs:
           path: valhalla
           key: valhalla-au-v6-${{ steps.when.outputs.week }}-${{ steps.areas.outputs.hash }}
 
+      - name: PROBE Dural depot roads
+        if: steps.engine.outcome == 'success'
+        continue-on-error: true
+        run: python3 scripts/probe_dural.py valhalla
+
       - name: Restore turn guidance worked out this week (redone in full with each new road map)
         uses: actions/cache@v4
         with:

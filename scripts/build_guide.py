@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 16.1              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 16.2              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -373,13 +373,18 @@ def drop_lane_keeps(man, line):
     for i in range(len(man) - 1, -1, -1):
         m = man[i]
         nx = man[i + 1] if i + 1 < len(man) else None
-        if (nx and nxt and keep_re.match(m[2]) and not road_re.search(m[2]) and 0 <= nx[0] - m[0] <= KEEP_GAP
-                and 0 <= nxt[0] - m[0] <= KEEP_CHAIN and re.match(r"^(turn|bear) (left|right)\b", nxt[2], re.I)):
+        km, tm = keep_re.match(m[2]), re.match(r"^(turn|bear) (left|right)\b", nxt[2], re.I) if nxt else None
+        # a keep to the other side than the turn just after is the most misleading (660 on Hawkesbury Road:
+        # "keep right to stay on Hawkesbury Road", then 180 m on "turn left onto Alexandra Avenue"): further room
+        gap = KEEP_GAP_OPP if (km and tm and km.group(1).lower() != tm.group(2).lower() and km.group(2).lower() == "stay on") else KEEP_GAP
+        if (nx and nxt and km and not road_re.search(m[2]) and 0 <= nx[0] - m[0] <= gap
+                and 0 <= nxt[0] - m[0] <= KEEP_CHAIN and tm):
             # (not before a sharp turn: keeping one side there can be how the bus gets round to it)
             p0 = line.at(m[0]); KEEPDROPS.append(f"{p0[0]:.5f},{p0[1]:.5f} {m[2]} -> {nxt[2]} ({round(nxt[0] - m[0])} m)")
             continue
         out.append(m); nxt = m
     return out[::-1]
+KEEP_GAP_OPP = 250       # metres: the same, for a keep to the other side than that turn
 KEEP_CHAIN = 300         # metres: keeps in a row before a turn, all within this distance of it
 KEEPDROPS = []           # "keep ... to stay on" left out before a turn (for the log)
 

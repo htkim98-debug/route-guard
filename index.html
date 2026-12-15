@@ -2335,6 +2335,7 @@ function detourGuide(lat, lon, speed){
    sounding off-route alarms. */
 const START_GO = 150, START_FREE = 1500;   // metres: forward progress / any driving that starts the alarms
 const CORNER_ALONG = 80, CORNER_NEAR = 60;   // metres: a sharp corner of the line this close counts (see thrHere)
+const SLOW_SPEED = 5.5, SLOW_NEAR = 40, SLOW_WAIT = 8000;   // m/s (20 km/h), metres, ms: see slowHold in onFix
 const PARALLEL_MAX = 50;  // metres: still "on route" when moving alongside it (wide roads)
 const END_ZONE = 250;     // metres before the end of the route
 const END_STAND = 150, END_WAIT = 120000;   // standing this close to the end for 2 min ends the trip
@@ -2421,7 +2422,15 @@ function onFix(lat, lon, acc, speed, heading){
   // Standing still (bus stop, lights, layover): GPS drift can show 20-30 m off. A bus can't leave the route
   // without moving, so a new alarm needs movement; an alarm already on stays on.
   const still = speed != null && isFinite(speed) && speed < 1.5;
+  // Slow near the line (pulling in or out of an indented bus stop, creeping in traffic): GPS near buildings
+  // can throw the fix 20-30 m to one side for a few seconds before it reports itself weak (603 at Oakhill
+  // College, Old Northern Road: 27 m off at 10 km/h, then ± 41 m). There a new alarm needs the bus to stay
+  // over the line for 8 s; one clear fix in between starts the wait again. Further than 40 m, or faster, as before.
+  const slowNear = speed != null && isFinite(speed) && speed < SLOW_SPEED && nb.d <= SLOW_NEAR;
+  if (!over) S.overSince = 0; else if (!S.overSince) S.overSince = Date.now();
+  const slowHold = over && slowNear && !S.offRoute && S.joined && Date.now() - S.overSince < SLOW_WAIT;
   if (over && still && !S.offRoute && S.joined) { /* hold: neither off nor on */ }
+  else if (slowHold) { S.underCount = 0; }
   else if (over) { S.overCount++; S.underCount = 0; }
   else if (nb.d < thr * 0.75) { S.underCount++; S.overCount = 0; }
 

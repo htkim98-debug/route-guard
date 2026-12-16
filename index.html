@@ -1197,6 +1197,8 @@ function roundaboutText(net, exitN, name, same){
 }
 /* The road the bus leaves a roundabout onto, and whether it is the road it came in on (then the name
    is left out going straight on or all the way around). Same as the build (roundabout_exit_name). */
+/* A road with two names or a number is given as "Galston Road/11": say the first name only (3576 way back). */
+function oneName(t){ return t.replace(/\/[^,]*?(?=,|$)/g, ''); }
 function roundaboutExitName(raw, k){
   const m = raw[k], mm = /\bonto (.+?)\.?$/.exec(m.instruction || '');
   let name = mm ? mm[1] : '';
@@ -1295,7 +1297,7 @@ function roadManeuvers(legs, drawn){
       man.push({s: sAt, type: 'road', kind: 'roundabout', dir: r.dir, text: r.text, at: pts[b]});
       continue;
     }
-    let text = (m.instruction || '').replace(/\.\s*$/, '');
+    let text = oneName((m.instruction || '').replace(/\.\s*$/, ''));
     if (!text) continue;
     let dir = RIGHT_TYPES.has(m.type) ? 'right' : LEFT_TYPES.has(m.type) ? 'left' : (m.type === 12 || m.type === 13) ? 'uturn' : 'straight';
     // "bear left/right" where the road hardly bends (it just changes its name) is said as "go straight"
@@ -2279,7 +2281,7 @@ async function planDetour(lat, lon){
       }
       for (const m of leg.maneuvers) {
         if (SKIP_TYPES.has(m.type)) continue;
-        const text = (m.instruction || m.verbal_pre_transition_instruction || '').replace(/\.\s*$/, '');
+        const text = oneName((m.instruction || m.verbal_pre_transition_instruction || '').replace(/\.\s*$/, ''));
         if (!text) continue;
         G.man.push({s: G.cum[Math.min(m.begin_shape_index, G.cum.length-1)], text: lowerFirst(text),
           dir: RIGHT_TYPES.has(m.type) ? 'right' : LEFT_TYPES.has(m.type) ? 'left' : (m.type === 12 || m.type === 13) ? 'uturn' : 'straight'});
@@ -2403,6 +2405,15 @@ function onFix(lat, lon, acc, speed, heading){
     let k = j; while (k > 0 && sNow - c[k] < CORNER_ALONG) k--;
     for (; k < P.length - 1 && c[k] - sNow < CORNER_ALONG; k++)
       if (Math.abs(turnAt(P, c, c[k], 25)) >= 45 && dist(lat, lon, P[k][0], P[k][1]) <= CORNER_NEAR) return thr + 25;
+    // A turn the road map knows of, where the route line hardly bends: the line can cut a fork in the road
+    // diagonally, leaving it 45 m before the real junction (3576 from Old Northern Road right into Galston Road,
+    // Dural: the line bends 25°, the bus waited in the turn lane 28-31 m from it). The same room near such a turn.
+    const G = S.guide;
+    if (G && G.route === nb.r && G.man) for (const m of G.man) {
+      if (Math.abs(m.s - sNow) > CORNER_ALONG || !/^(left|right|uturn)$/.test(m.dir) || /^(keep|bear)\b/i.test(m.text || '')) continue;
+      const q = lineAt(P, c, m.s);
+      if (dist(lat, lon, q[0], q[1]) <= CORNER_NEAR) return thr + 25;
+    }
     return Math.max(Math.abs(turnAt(P, c, sNow, 25)), Math.abs(turnAt(P, c, sNow, 40))) >= 45 ? thr + 10 : thr;
   })();
   // A poor fix (± over 10 m) can put the bus that much further from the line than it is: allow for it
@@ -2426,8 +2437,12 @@ function onFix(lat, lon, acc, speed, heading){
   // can throw the fix 20-30 m to one side for a few seconds before it reports itself weak (603 at Oakhill
   // College, Old Northern Road: 27 m off at 10 km/h, then ± 41 m). There a new alarm needs the bus to stay
   // over the line for 8 s; one clear fix in between starts the wait again. Further than 40 m, or faster, as before.
+  // Time standing still doesn't count, and the wait starts again once the bus moves off: 3576 waited in the
+  // right-turn lane from Old Northern Road into Galston Road (Dural), 28-31 m from a route line that cuts the
+  // fork 45 m before the junction, then turned (alarm said as it slowed into the lane).
   const slowNear = speed != null && isFinite(speed) && speed < SLOW_SPEED && nb.d <= SLOW_NEAR;
-  if (!over) S.overSince = 0; else if (!S.overSince) S.overSince = Date.now();
+  const standing = speed != null && isFinite(speed) && speed < 1.5;
+  if (!over || standing) S.overSince = 0; else if (!S.overSince) S.overSince = Date.now();
   const slowHold = over && slowNear && !S.offRoute && S.joined && Date.now() - S.overSince < SLOW_WAIT;
   if (over && still && !S.offRoute && S.joined) { /* hold: neither off nor on */ }
   else if (slowHold) { S.underCount = 0; }

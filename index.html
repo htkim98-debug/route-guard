@@ -611,6 +611,21 @@ async function findRoute(mode){
   $('dirHint').textContent = mode === 'sim' ? 'Choose a direction to simulate.' : 'Choose your direction of travel.';
   const list = $('dirList'); list.innerHTML = '';
   let lastDesc = null;
+  /* Two ways to the same place in one group (622: "To Cherrybrook" from North Sydney and from Milsons Point):
+     say where each starts. The name is that of the trip the other way that ends where this one starts. */
+  const fromName = new Map(), off = all.filter(r => r.src === 'official' && r.pts && r.pts.length > 1);
+  const dname = r => r.dest.replace(/^To\s+/i, '').trim().toLowerCase();
+  off.forEach(r => {
+    const twins = off.filter(o => o.desc === r.desc && dname(o) === dname(r));
+    if (twins.length < 2) return;
+    const p = r.pts[0]; let best = null, bd = 400;
+    off.forEach(o => { if (o === r || dname(o) === dname(r)) return; const e = o.pts[o.pts.length-1], d = dist(p[0], p[1], e[0], e[1]); if (d < bd) { bd = d; best = o.dest.replace(/^To\s+/i, ''); } });
+    if (best) fromName.set(r, best);
+  });
+  off.forEach(r => {          // only where it tells the twins apart
+    const n = fromName.get(r); if (!n) return;
+    if (off.some(o => o !== r && o.desc === r.desc && dname(o) === dname(r) && fromName.get(o) === n)) fromName.delete(r);
+  });
   all.forEach(r => {
     if (r.src === 'official' && r.desc !== lastDesc) {
       const g = document.createElement('div'); g.className = 'dirgroup'; g.textContent = r.desc; list.appendChild(g); lastDesc = r.desc;
@@ -618,11 +633,13 @@ async function findRoute(mode){
     const b = document.createElement('button'); b.className = 'dirbtn';
     const t = document.createElement('b'); t.textContent = 'To ' + r.dest.replace(/^To\s+/i, '');
     const sub = document.createElement('span');
-    sub.textContent = [r.from && 'from ' + r.from, (routeLen(r.pts)/1000).toFixed(1) + ' km',
+    const from = r.from || fromName.get(r);
+    sub.textContent = [from && 'from ' + from, (routeLen(r.pts)/1000).toFixed(1) + ' km',
       r.src === 'manual' || !r.src ? 'saved route' : ''].filter(Boolean).join(' · ');
     b.append(t);
-    if (r.src === 'official' && (r.school || !r.main)) {
-      const tg = document.createElement('span'); tg.className = 'tag'; tg.textContent = r.school ? 'School bus' : 'Short / variant trip'; b.append(tg);
+    // (no "Short / variant trip" tag: the busiest shape isn't always the usual one, 622 has two run 5 times each)
+    if (r.src === 'official' && r.school) {
+      const tg = document.createElement('span'); tg.className = 'tag'; tg.textContent = 'School bus'; b.append(tg);
     }
     b.append(sub); b.addEventListener('click', () => pickDir(bus, all, r));
     const m = document.createElement('button'); m.className = 'mapbtn'; m.textContent = 'Map';

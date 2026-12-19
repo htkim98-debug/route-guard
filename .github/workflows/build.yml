@@ -270,6 +270,9 @@ jobs:
       # ---- Turn guidance for every route, worked out here once instead of on the phone while driving,
       # ---- and a check of every route against the road map (report: job summary + guide-report artifact).
       # ---- If any of this fails, the app is still published and works out turns on the phone as before.
+      - name: Probe 622
+        run: python3 scripts/probe_622.py; exit 1
+
       - name: Dates for caches
         id: when
         run: |

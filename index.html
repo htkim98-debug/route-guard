@@ -1610,6 +1610,7 @@ $('guideToggle').addEventListener('change', () => { settings.guide = $('guideTog
    (like a sat nav), to the stops not yet reached. */
 const GEO_URL = 'https://photon.komoot.io/api/';
 const AU_BBOX = '112.9,-43.7,153.7,-10.6';
+let chGen = 0;              // goes up when Show route looks places up itself: searches still on their way are dropped
 let chStops = [], chRoute = null, chMap = null, chLayer = null, chSeq = 0;
 function chNewStop(here){ return {id: ++chSeq, name: here ? 'My location' : '', lat: null, lon: null, here: !!here}; }
 function chLabel(i){ return i === 0 ? 'From (A)' : i === chStops.length - 1 ? 'To (B)' : `Stop ${i}`; }
@@ -1659,9 +1660,18 @@ function searchDepots(q){
                 far: Math.hypot(d.lat - c.lat, (d.lon - c.lon) * 0.83)}))
     .sort((a, b) => a.far - b.far).slice(0, 4);
 }
+/* The map servers are free public ones and now and then drop a request or answer slowly (seen 20 Dec: two
+   in three place searches cut off): asked again once before giving up, and not waited on for ever. */
+async function retryOnce(f, ok){
+  try { const r = await f(); if (ok(r)) return r; }
+  catch (e) { if (!/abort|time|network|fetch|load|connect/i.test((e && (e.name + ' ' + e.message)) || '')) throw e; }
+  await new Promise(r => setTimeout(r, 800));
+  return f();
+}
 async function photon(q, bbox, c){
   const url = `${GEO_URL}?q=${encodeURIComponent(q)}&limit=6&lang=en&bbox=${bbox}&lat=${c.lat}&lon=${c.lon}`;
-  const res = await fetch(url); if (!res.ok) throw new Error('search ' + res.status);
+  const res = await retryOnce(() => mapGet(url, 8000), r => r.ok || (r.status < 500 && r.status !== 429));
+  if (!res.ok) throw new Error('search ' + res.status);
   const j = await res.json();
   return (j.features || []).map(f => Object.assign(placeLabel(f), {lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0]}));
 }
@@ -1725,12 +1735,14 @@ function renderStops(){
     // shown at once, so it is plain the search is working while the answer comes (it can take a few seconds)
     const busy = () => { sug.innerHTML = ''; const w = document.createElement('div'); w.className = 'busy'; w.textContent = 'Searching\u2026'; sug.appendChild(w); sug.hidden = false; };
     const run = async q => {
-      const my = ++seq; busy();
+      if (st.lat != null) return;            // the place was settled meanwhile (Show route looked it up)
+      const my = ++seq, gen = chGen; busy();
       try {
         // a bus number in the To box: where each direction of that route starts, first in the list
         const bus = i > 0 && BUS_RE.test(q) ? normBus(q) : '';
         const [starts, places] = await Promise.all([bus ? routeStarts(bus).catch(() => []) : [], searchPlaces(q).catch(e => { if (!bus) throw e; return []; })]);
         const list = starts.concat(places); if (my !== seq) return;
+        if (st.lat != null || gen !== chGen) { sug.hidden = true; return; }   // Show route went ahead meanwhile
         sug.innerHTML = ''; sug.hidden = !list.length;
         if (!list.length) { chMsg('No places found. Try a different name or a street address.'); return; }
         chMsg('');
@@ -1745,7 +1757,7 @@ function renderStops(){
           });
           sug.appendChild(b);
         });
-      } catch (e) { if (my === seq) { sug.hidden = true; chMsg('Place search needs internet. Check the connection and try again.'); } }
+      } catch (e) { if (my === seq) { sug.hidden = true; if (st.lat == null && gen === chGen) chMsg('Place search needs internet. Check the connection and try again.'); } }
     };
     const now = () => { clearTimeout(timer); const q = inp.value.trim(); if (q.length >= 2) { inp.blur(); run(q); } else chMsg('Type a place or address first.'); };
     go.addEventListener('click', now);
@@ -1798,7 +1810,8 @@ async function busRoute(stops, heading){
   });
   const ask = async locs => {
     const req = {locations: locs, costing: 'bus', costing_options: {bus: size}, units: 'kilometers', language: 'en-US'};
-    const res = await mapGet(ROUTER_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), 20000, {url: ROUTER_URL, body: JSON.stringify(req)});
+    const res = await retryOnce(() => mapGet(ROUTER_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), 20000, {url: ROUTER_URL, body: JSON.stringify(req)}),
+                                r => r.ok || (r.status < 500 && r.status !== 429));
     const j = await res.json().catch(() => ({}));
     if (!res.ok || !j.trip) throw new Error(j.error || ('router ' + res.status));
     return j;
@@ -1822,6 +1835,24 @@ async function busRoute(stops, heading){
   } finally {}
 }
 async function planCharter(){
+  // a place typed but not picked from the list (the list didn't come, or the driver went straight to Show
+  // route): looked up now and the best match used, shown in the box so the driver sees which place it is
+  const typed = chStops.filter(st => !st.here && st.lat == null && (st.name || '').trim().length >= 3);
+  if (typed.length) {
+    chGen++; $('chPlan').disabled = true; chMsg('Looking up the places you typed…');
+    try {
+      const found = await Promise.all(typed.map(st => searchPlaces(st.name.trim()).then(l => l[0])));
+      for (const [k, st] of typed.entries()) {
+        const pl = found[k]; if (!pl) continue;
+        Object.assign(st, {name: pl.title + (pl.sub ? ', ' + pl.sub.split(',')[0] : ''), lat: pl.lat, lon: pl.lon, here: false,
+          heading: pl.heading != null ? pl.heading : null, then: null}, pl.heading == null && /depot/i.test(pl.title) ? depotGate(pl.lat, pl.lon) || {} : {});
+      }
+      renderStops();
+      const miss = typed.find((st, k) => !found[k]);
+      if (miss) { chMsg(`No place found for “${miss.name.trim()}”. Try a different name or a street address.`); return; }
+    } catch (e) { chMsg('Place search needs internet. Check the connection and try again.'); return; }
+    finally { $('chPlan').disabled = false; }
+  }
   for (let i = 1; i < chStops.length; i++) {
     if (chStops[i].lat == null) { chMsg(`Choose a place for “${chLabel(i)}” from the list.`); return; }
   }

@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 16.7              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 16.8              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -229,6 +229,17 @@ def road_key(name):
     names = {x for x in parts if not re.fullmatch(r"[a-z]{0,2}\d+[a-z]?", x)}
     return names or set(parts)
 
+def bay_back(out, line, s):
+    """Where a turn back onto the road the bus is already on is left out: the nameless turns just before it,
+    within 300 m, where the route goes on the same way over them all (into a bus bay and back out onto the
+    same road: 637 past the Oakhill College stop, Castle Hill, "turn left", "turn right", "turn left onto Old
+    Northern Road", where the first "turn left" was said on its own). A bay left onto another road (604 out
+    of the same bay onto Old Castle Hill Road) has no turn back onto the same road, so is left as it is."""
+    while out and (NAMELESS_RE.match(out[-1][2]) or out[-1][2] == "go straight") and s - out[-1][0] <= 300:
+        s1 = out[-1][0]
+        if abs(turn(bearing(line.at(s1 - 60), line.at(s1 - 20)), bearing(line.at(s + 20), line.at(s + 60)))) >= 30: break
+        out.pop(); SAMEROAD[0] += 1
+
 def same_road(man, line, start=None):
     """"Turn left onto Old Northern Road" while the bus is already on Old Northern Road (3576 at Glenorie:
     the matcher ran along a service lane beside the road, named the same, and back out): where the route
@@ -258,7 +269,8 @@ def same_road(man, line, start=None):
         ms = re.match(r"^(go straight|continue) onto (.+?)\.?$", text)
         if mm and cur and road_key(mm.group(3)) & cur:
             net, side = line.jog(s)
-            if abs(net) < 30 and side < 40: SAMEROAD[0] += 1; continue
+            if abs(net) < 30 and side < 40:
+                SAMEROAD[0] += 1; bay_back(out, line, s); continue
             text = f"{mm.group(1)} {mm.group(2)} to stay on {mm.group(3)}"; SAMEROAD[1] += 1
         elif ms and cur and road_key(ms.group(2)) & cur:          # never of use, whichever way the road curves
             # and a bare "go straight" just before it, along the same road, goes with it
@@ -266,10 +278,7 @@ def same_road(man, line, start=None):
             # and nameless turns just before it that come back onto the same road going the same way: into a
             # bus bay and back out ("turn left", then "go straight onto Old Northern Road" on Old Northern
             # Road: 637 past the Oakhill College stop, Castle Hill, where "turn left" was said on its own)
-            while out and (NAMELESS_RE.match(out[-1][2]) or out[-1][2] == "go straight") and s - out[-1][0] <= 300:
-                s1 = out[-1][0]
-                if abs(turn(bearing(line.at(s1 - 60), line.at(s1 - 20)), bearing(line.at(s + 20), line.at(s + 60)))) >= 30: break
-                out.pop(); SAMEROAD[0] += 1
+            bay_back(out, line, s)
             SAMEROAD[0] += 1; continue
         mr = ROAD_RE.search(text)
         if mr: cur = road_key(mr.group(1))

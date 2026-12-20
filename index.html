@@ -1794,7 +1794,8 @@ function saveRecent(){
 function hereNow(){
   return new Promise((ok, bad) => {
     if (!('geolocation' in navigator)) return bad(new Error('no GPS'));
-    navigator.geolocation.getCurrentPosition(p => ok([p.coords.latitude, p.coords.longitude, p.coords.heading]), bad,
+    // a heading only while moving: standing, some phones give 0 (north) or an old one
+    navigator.geolocation.getCurrentPosition(p => ok([p.coords.latitude, p.coords.longitude, p.coords.speed > 1.5 ? p.coords.heading : null]), bad,
       {enableHighAccuracy: true, timeout: 15000, maximumAge: 10000});
   });
 }
@@ -1863,7 +1864,9 @@ async function planCharter(){
     let heading = null;
     if (from.here) {
       chMsg('Finding your location…');
-      try { const h = await hereNow(); from.lat = h[0]; from.lon = h[1]; heading = h[2]; }
+      // the way the bus faces: the GPS's own heading only comes while moving; standing (planned before
+      // pulling out) it is the way the bus was going as it pulled in, if Route Guard was on then
+      try { const h = await hereNow(); from.lat = h[0]; from.lon = h[1]; heading = standHeading(h[0], h[1], h[2]); }
       catch (e) { chMsg('Could not get your location. Allow location for this site, or type a starting place.'); return; }
     }
     chMsg('Finding a bus route…');

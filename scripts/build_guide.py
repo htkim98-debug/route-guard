@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 16.2              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 16.3              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -838,6 +838,14 @@ def guide_route_1(item):
                 # mostly to the left): the turn measured on the route line was thrown off (the route starting
                 # at the roundabout, a curve just before it). Measured again from the roads' own headings;
                 # where that doesn't fit either, the exit alone is said.
+                # "go all the way around, second exit" where the turn is short of a U-turn (635 back out of
+                # Hilliard Drive onto Gough Drive: the bus turns right, second exit): said as the turn it is
+                if x[3][1] == "u" and n == 2 and en is not None and abs(en) < 170:
+                    nm, _ = roundabout_exit_name(raw, next(i for i, m in enumerate(raw) if m["type"] == 26 and rc[min(m["b"], len(rp) - 1)] == x[1]))
+                    side = "right" if en > 0 else "left"
+                    x[3][1], x[3][2] = side[0], f"at the roundabout, turn {side}, second exit" + (f" onto {nm}" if nm else "")
+                    if rid in DUMP: print(f"RBTU2 {rid} {x[3][0]/1000:.2f} km -> {x[3][2]} (road headings {en})")
+                elif rid in DUMP and x[3][1] == "u": print(f"RBTU {rid} {x[3][0]/1000:.2f} km n={n} road headings {en}: {x[3][2]}")
                 if not rbt_fits(x[3][1], n):
                     mi = next(i for i, m in enumerate(raw) if m["type"] == 26 and rc[min(m["b"], len(rp) - 1)] == x[1])
                     nm, same = roundabout_exit_name(raw, mi)
@@ -904,10 +912,19 @@ def guide_route_1(item):
     # "turn around" at each turn-around, unless the road map already has one there (a roundabout gone
     # all the way around, a U-turn); turns inside the part driven twice (into a turning circle and out)
     # are replaced by it
+    # A turn-around round a small loop (635 at the end of Hilliard Drive: in along Broughton Avenue and back
+    # out) isn't the same either side of its middle, so the part driven twice is wider than L on one side:
+    # turns within 160 m whose spot the bus passes again on the other side of the turn-around (into the
+    # loop, out of it) are inside it too ("bear left onto Broughton Avenue, then turn around and come back,
+    # then turn left onto Hilliard Drive" said as one "turn around and come back").
+    tline = Line(pts)
+    def again(s0, c):
+        p0 = tline.at(s0); lo, hi = (c, min(total, c + 200)) if s0 < c else (max(0, c - 200), c)
+        return any(dist(p0, tline.at(lo + k * 5)) < 25 for k in range(int((hi - lo) / 5) + 1))
     for c, L in tas:
         if c < 60 or c > total - 60: continue
         if any(m[1] == "u" and abs(m[0] - c) <= L + 40 for m in man): continue
-        man = [m for m in man if not (c - L - 10 <= m[0] <= c + L + 10 and "roundabout" not in m[2])]
+        man = [m for m in man if "roundabout" in m[2] or not (c - L - 10 <= m[0] <= c + L + 10 or (abs(m[0] - c) <= 160 and again(m[0], c)))]
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
     man = tidy_final(man, pts, first.get("start"))

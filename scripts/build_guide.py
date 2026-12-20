@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 16.3              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 16.4              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -497,7 +497,7 @@ def fork_turns(rp, loose=False, debug=False):
                "edge.names", "edge.use", "edge.roundabout", "edge.road_class", "edge.begin_heading", "edge.end_heading",
                "edge.begin_shape_index", "edge.end_shape_index", "edge.length", "node.intersecting_edge.begin_heading",
                "node.intersecting_edge.driveability", "node.intersecting_edge.use", "node.intersecting_edge.road_class",
-               "shape"]}}
+               "node.traffic_signal", "edge.traffic_signal", "shape"]}}
     try:
         try: j = ACTOR.trace_attributes(json.dumps(req))       # the matched path itself, edge by edge
         except Exception:                                      # noqa: BLE001
@@ -619,7 +619,65 @@ def fork_turns(rp, loose=False, debug=False):
             bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
             if renamed: RENAMED_FORKS.append(f"{rp[bi][0]:.5f},{rp[bi][1]:.5f} {text} (bus {round(d_o)}, other way {round(d_x)})")
             out.append((bi, dr, text, round(d_o), round(d_x), None, None)); break
+    out += light_straights(edges, tp, rp, debug)
     return out, rbts
+
+ROAD_RANK = {"motorway": 0, "trunk": 1, "primary": 2, "secondary": 3, "tertiary": 4, "unclassified": 5, "residential": 6}
+SIGNALS = []               # "go straight" said at traffic lights (for the log)
+
+def light_straights(edges, tp, rp, debug=False, near=0.05, wide=0.06):
+    """Traffic lights where the bus goes straight across a road: said like a roundabout's "go straight"
+    (635 at New Line Road: the bus waits at the lights on David Road and goes straight on into James Henty
+    Drive, and nothing was said, so a driver who doesn't know the route can't tell whether to turn).
+    Said "at the lights, go straight onto <road>" where the road changes its name there; where it keeps
+    its name, only across a road at least as big as the bus's own ("... to stay on <road>"), so not at
+    every set of lights along a main road. A road crossed in two halves (a divided road) is one crossing.
+    Returns entries as fork_turns' [(index in rp, "s", text, turn, None, None, None)]."""
+    ang = lambda a: (a + 540) % 360 - 180
+    real = lambda g: [n for n in (g.get("names") or []) if not REF_RE.fullmatch(n)] or (g.get("names") or [])
+    def crossing(k):             # the biggest road crossed at the end of edges[k] (its rank), or None
+        e = edges[k]
+        if "end_heading" not in e: return None
+        rs = [ROAD_RANK[x["road_class"]] for x in ((e.get("end_node") or {}).get("intersecting_edges") or [])
+              if x.get("use") == "road" and x.get("road_class") in ROAD_RANK and "begin_heading" in x
+              and 50 <= abs(ang(x["begin_heading"] - e["end_heading"])) <= 130]
+        return min(rs) if rs else None
+    def lit(k):                  # lights at the end of edges[k] or on the way up to it (within `near`)
+        run = 0.0
+        for j in range(k, -1, -1):
+            if j < k: run += edges[j + 1].get("length", 0) or 0
+            if run > near: return False
+            if edges[j].get("traffic_signal") or (edges[j].get("end_node") or {}).get("traffic_signal"): return True
+        return False
+    out, k = [], 0
+    while k < len(edges) - 1:
+        cr = crossing(k)
+        if cr is None or edges[k].get("roundabout") or not lit(k): k += 1; continue
+        m, run = k, 0.0                           # the far half of a divided road
+        for j in range(k + 1, len(edges) - 1):
+            run += edges[j].get("length", 0) or 0
+            if run > wide: break
+            c2 = crossing(j)
+            if c2 is not None: m, cr = j, min(cr, c2)
+        e, f, k0 = edges[k], edges[m + 1], k
+        k = m + 1
+        if "begin_heading" not in f or any(g.get("roundabout") for g in edges[k0:m + 2]): continue
+        d = ang(f["begin_heading"] - e["end_heading"])
+        if abs(d) >= 25: continue
+        before = real(e); after = next((real(g) for g in edges[m + 1:m + 8] if real(g)), [])
+        own = ROAD_RANK.get(e.get("road_class"), 7)
+        if after and before and road_key(after[0]) & road_key(before[0]):
+            if cr > own: continue
+            text = f"at the lights, go straight to stay on {after[0]}"
+        elif after: text = f"at the lights, go straight onto {after[0]}"
+        elif cr <= own: text = "at the lights, go straight"
+        else: continue
+        q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
+        bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
+        why = f"{rp[bi][0]:.5f},{rp[bi][1]:.5f} {text} (from {before[0] if before else '-'}, crossing class {cr}, own {own}, {round(d)} deg)"
+        if debug: print("LIGHTS " + why, flush=True)
+        out.append((bi, "s", text, round(d), None, None, why))
+    return out
 
 REF_RE = re.compile(r"[A-Za-z]{0,2}\d+[A-Za-z]?")
 LANE_EXITS = []            # turns added out of a service lane onto the main road of the same name (for the log)
@@ -708,7 +766,7 @@ def guide_route_1(item):
     """Turn list for one route shape: [[s, dir, text], ...] along the timetable line, plus problems."""
     rid, poly = item
     t0 = time.time()
-    RENAMED_FORKS.clear(); FLIPS.clear(); LANE_EXITS.clear(); KEEPDROPS.clear()
+    RENAMED_FORKS.clear(); SIGNALS.clear(); FLIPS.clear(); LANE_EXITS.clear(); KEEPDROPS.clear()
     pts = decode(poly)
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
@@ -856,6 +914,16 @@ def guide_route_1(item):
             # forks the directions leave out ("keep left" where the road splits)
             for bi, dr, text, d_o, d_x, ei, lname in fk:
                 fs = where_s[bi]; sg = s0 + fs
+                if text.startswith("at the lights"):
+                    if sg < 15 or sg > total - 15: continue
+                    # the road map's own "continue onto ..." there says the same, without the lights
+                    same = [x for x in kept if abs(x[0] - fs) < 40 and x[3][1] == "s" and re.match(r"^(continue|go straight)( onto .+)?$", x[3][2])]
+                    if same: same[0][3][2] = text
+                    elif any(abs(x[0] - fs) < 40 for x in kept): continue
+                    else: kept.append((fs, rc[bi], 24, [round(sg), dr, text]))
+                    SIGNALS.append(lname)
+                    if rid in DUMP: print(f"LIGHTSAID {rid} {sg/1000:.2f} km {text}" + (" (for the road map's own)" if same else ""))
+                    continue
                 if lname:
                     # the turn into the lane was said "onto <the main road>": say it "towards" it, since the
                     # bus only joins that road at the turn out of the lane
@@ -928,7 +996,7 @@ def guide_route_1(item):
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
     man = tidy_final(man, pts, first.get("start"))
-    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "le": sorted(set(LANE_EXITS)), "kd": sorted(set(KEEPDROPS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
+    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "le": sorted(set(LANE_EXITS)), "sg": sorted(set(SIGNALS)), "kd": sorted(set(KEEPDROPS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
                  "sec": round(time.time() - t0, 2)}
 
 
@@ -1127,6 +1195,11 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     uniq = sorted({x for c in keep.values() for x in c.get("le", [])})
     print(f"turns out of a service lane onto the main road of the same name: {len(uniq)} places")
     for x in uniq[:300]: print(f"  LANEEXIT {x}")
+    uniq = sorted({x for c in keep.values() for x in c.get("sg", [])})
+    print(f"\"go straight\" at traffic lights: {len(uniq)} places ({sum('onto' in x.split(' (')[0] for x in uniq)} onto a new road name)")
+    for x in uniq[:400]:
+        bus = next((f"{w[1]} {w[2]}" for k, c in keep.items() if x in c.get("sg", []) for w in where.get(k, [])), "")
+        print(f"  LIGHTS {x} | {bus}")
     uniq = sorted({x for c in keep.values() for x in c.get("kd", [])})
     print(f"\"keep left/right to stay on\" left out just before a turn: {len(uniq)} places")
     for x in uniq[:600]:

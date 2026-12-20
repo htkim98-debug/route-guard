@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 16.6              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 16.7              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -263,6 +263,13 @@ def same_road(man, line, start=None):
         elif ms and cur and road_key(ms.group(2)) & cur:          # never of use, whichever way the road curves
             # and a bare "go straight" just before it, along the same road, goes with it
             if out and out[-1][2] == "go straight" and s - out[-1][0] <= 400: out.pop()
+            # and nameless turns just before it that come back onto the same road going the same way: into a
+            # bus bay and back out ("turn left", then "go straight onto Old Northern Road" on Old Northern
+            # Road: 637 past the Oakhill College stop, Castle Hill, where "turn left" was said on its own)
+            while out and (NAMELESS_RE.match(out[-1][2]) or out[-1][2] == "go straight") and s - out[-1][0] <= 300:
+                s1 = out[-1][0]
+                if abs(turn(bearing(line.at(s1 - 60), line.at(s1 - 20)), bearing(line.at(s + 20), line.at(s + 60)))) >= 30: break
+                out.pop(); SAMEROAD[0] += 1
             SAMEROAD[0] += 1; continue
         mr = ROAD_RE.search(text)
         if mr: cur = road_key(mr.group(1))
@@ -1006,6 +1013,7 @@ def guide_route_1(item):
         man = [m for m in man if "roundabout" in m[2] or not (c - L - 10 <= m[0] <= c + L + 10 or (abs(m[0] - c) <= 160 and again(m[0], c)))]
         man.append([round(c), "u", "turn around and come back"])
     man.sort(key=lambda x: x[0])
+    if rid in DUMP: print(f"PRETIDY {rid} " + json.dumps(man), flush=True)
     man = tidy_final(man, pts, first.get("start"))
     return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "le": sorted(set(LANE_EXITS)), "sg": sorted(set(SIGNALS)), "kd": sorted(set(KEEPDROPS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
                  "sec": round(time.time() - t0, 2)}

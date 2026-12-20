@@ -674,6 +674,9 @@ def light_straights(edges, tp, rp, debug=False, near=0.05, wide=0.06):
         else: continue
         q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
         bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
+        # the next set of lights just along the same road (a city grid, a road crossed in halves far
+        # apart): said once
+        if out and out[-1][2] == text and dist(rp[out[-1][0]], rp[bi]) < 250: continue
         why = f"{rp[bi][0]:.5f},{rp[bi][1]:.5f} {text} (from {before[0] if before else '-'}, crossing class {cr}, own {own}, {round(d)} deg)"
         if debug: print("LIGHTS " + why, flush=True)
         out.append((bi, "s", text, round(d), None, None, why))

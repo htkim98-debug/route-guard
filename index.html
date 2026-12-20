@@ -1969,8 +1969,24 @@ function startCharter(){
   start(chRoute.then ? chRoute.then.bus : 'Charter', false, [chRoute], chRoute);
   if (!chRoute.then) { $('busTag').textContent = 'CHARTER'; $('dirTag').textContent = `To ${chRoute.dest}`; }
 }
-/* Off the route: new route from here to the stops not yet reached. */
-async function charterReroute(lat, lon){
+/* Driving away from a charter's start the other way from the route: moving (over 10 km/h), heading and
+   place both well round from the way the route leaves (more than 110 degrees), 25-400 m from the start,
+   not yet along the route, on two fixes running. At most twice a trip. */
+function wrongWayStart(lat, lon, speed){
+  const r = S.route;
+  if ((S.flips || 0) >= 2 || speed == null || !isFinite(speed) || speed < 3 || S.heading == null) return false;
+  const P = r.pts, c = routeCum(r), d0 = dist(lat, lon, P[0][0], P[0][1]);
+  const along = S.lastOnRoute && S.lastOnRoute.r === r ? S.lastOnRoute.along : 0;
+  if (d0 < 25 || d0 > 400 || along > 80) { S.flipSeen = 0; return false; }
+  const q = pointAlong(r, Math.min(60, c[c.length - 1]));
+  const rb = bearing(P[0][0], P[0][1], q[0], q[1]);
+  const opp = a => Math.abs(((a - rb + 540) % 360) - 180) > 110;
+  if (!opp(S.heading) || !opp(bearing(P[0][0], P[0][1], lat, lon))) { S.flipSeen = 0; return false; }
+  return (S.flipSeen = (S.flipSeen || 0) + 1) >= 2;
+}
+/* Off the route: new route from here to the stops not yet reached (quiet: no "New route found", for a
+   start the other way, where nothing was said to be wrong). */
+async function charterReroute(lat, lon, quiet){
   if (S.detourBusy && Date.now() - (S.detourAt || 0) > 60000) S.detourBusy = false;   // a search left hanging
   if (S.detourBusy || Date.now() - (S.detourAt || 0) < REPLAN_MS) return;
   S.detourBusy = true; S.detourAt = Date.now();
@@ -1985,7 +2001,7 @@ async function charterReroute(lat, lon){
     S.guide = makeGuide(nr); setView('on');
     logEvent('detour', `New route: ${nr.km.toFixed(1)} km, ${nr.road.man.length} turns`);
     const wait = Math.max(0, (S.holdUntil || 0) - Date.now()) + 2500;   // let the warning finish first
-    S.holdUntil = Date.now() + wait + 1500; say('New route found.', wait);
+    if (!quiet) { S.holdUntil = Date.now() + wait + 1500; say('New route found.', wait); }
   } catch (e) {
     logEvent('detour', 'No new route (' + (e && e.message || 'error') + ')');
     if (netError(e)) S.detourAt = Date.now() - REPLAN_MS + 3000;
@@ -2515,6 +2531,13 @@ function onFix(lat, lon, acc, speed, heading){
     }
   }
   chooseDirection(lat, lon);
+  // A charter set off the other way from the start (planned standing, the bus facing the other way, or the
+  // way the bus faced not known): a new route from here, the way the bus is going, without an alarm
+  if (S.route && S.route.charter && wrongWayStart(lat, lon, speed)) {
+    S.flips = (S.flips || 0) + 1; S.flipSeen = 0; S.overCount = 0;
+    logEvent('detour', 'Set off the other way from the start: new route the way the bus is going');
+    charterReroute(lat, lon, true);
+  }
 
   /* Start of the trip: before departing, buses often drive around an interchange or come along the route
      the wrong way to reach the first stand. Alarms start once the bus has moved forward along the route
@@ -2657,7 +2680,7 @@ function newRun(bus, sim, cands, chosen){
   Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
     finished:false, nearEnd:false, travelled:0, lastOn:null, lastOnRoute:null, detour:null, detourAt:0, detourBusy:false, joined:false, offRoute:false,
     armed:false, backNow:false, startTurnDone:false, startTurnAt:0, stillFixes:0, armRoute:null, minAlong:0, prevAlong:null, moved:0, prevFix:null, startSaid:false,
-    overCount:0, underCount:0, lastAlert:0, prev:null, heading:null});
+    overCount:0, underCount:0, lastAlert:0, prev:null, heading:null, flips:0, flipSeen:0});
   $('busTag').textContent = bus; $('sim-tag').hidden = !sim;
   $('dirTag').textContent = S.route ? (S.route.dest ? `Towards ${S.route.dest}` : '') : `Direction: detecting (${cands.length} directions saved)`;
   $('dist').textContent = '— m'; $('detail').textContent = sim ? 'Simulating a drive that starts mid-route…' : 'Waiting for GPS…';

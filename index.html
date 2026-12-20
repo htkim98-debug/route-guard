@@ -2486,6 +2486,15 @@ function onFix(lat, lon, acc, speed, heading){
   // A poor fix (± over 10 m) can put the bus that much further from the line than it is: allow for it
   // (635 at Cherrybrook, 27 m off at ± 21 m while creeping up to a roundabout)
   let over = nb.d - Math.max(0, acc - 10) > thrHere;
+  /* A fix with no speed from a phone that gives speeds: not a real GPS fix but the phone's guess (from phone
+     towers or Wi-Fi), as after a tunnel. It can be 40-60 m out while saying ± 26-28 m (642X out of the Lane
+     Cove Tunnel: two such fixes, 40 m and 64 m off, set off the alarm; the next real fix was 12 m). Such fixes
+     don't count towards an alarm. (A phone that never gives speeds is left as it was.) */
+  if (speed != null && isFinite(speed)) S.sawSpeed = true;
+  else if (over && S.sawSpeed && acc > 10) {
+    over = false;
+    if (!S.guessSaid) { S.guessSaid = true; logEvent('gps', `Position without speed (± ${Math.round(acc)} m), ${Math.round(nb.d)} m from the route: not counted`); }
+  }
   const alongRoute = over && nb.d <= PARALLEL_MAX && S.heading != null && speed != null && speed > 4 && (() => {
     const P = nb.r.pts; let a = nb.i, b = nb.i + 1;      // route direction over about 30 m each way
     while (a > 0 && dist(P[a][0], P[a][1], P[nb.i][0], P[nb.i][1]) < 30) a--;

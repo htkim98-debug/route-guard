@@ -2174,6 +2174,7 @@ $('logClear').addEventListener('click', () => { if (confirm('Delete all trip log
 const S = { on:false, bus:'', cands:[], route:null, joined:false, offRoute:false, overCount:0, underCount:0,
   lastAlert:0, prev:null, heading:null, watch:null, simTimer:null, wake:null };
 const CONFIRM_FIXES = 2;  // consecutive GPS fixes needed before changing state
+const POOR_WAIT = 8000;   // off the route on poor fixes only: alarm after this long
 const MAX_ACC = 35;       // ignore fixes worse than ±35 m
 
 function sideOf(lat, lon, nb){
@@ -2522,7 +2523,7 @@ function onFix(lat, lon, acc, speed, heading){
   const slowHold = over && slowNear && !S.offRoute && S.joined && Date.now() - S.overSince < SLOW_WAIT;
   if (over && still && !S.offRoute && S.joined) { /* hold: neither off nor on */ }
   else if (slowHold) { S.underCount = 0; }
-  else if (over) { S.overCount++; S.underCount = 0; }
+  else if (over) { if (!S.overCount) S.offSince = Date.now(); S.overCount++; S.underCount = 0; }
   else if (nb.d < thr * 0.75) { S.underCount++; S.overCount = 0; }
 
   startTurn(lat, lon, speed);      // (before joining: the stand can be off the route line)
@@ -2594,6 +2595,14 @@ function onFix(lat, lon, acc, speed, heading){
   if (S.nearEnd && (nb.d > thr || atRouteEnd(lat, lon, 15) || (S.endStillAt && Date.now() - S.endStillAt >= END_WAIT))) { finishTrip(); return; }
 
   const now = Date.now();
+  /* An alarm needs a good GPS fix (± 20 m or better, with a speed on phones that give speeds): a fix the phone
+     guessed or a poor one can be 40-60 m out for a moment (tunnels, tall buildings, under bridges) while the bus
+     is on the route. A bus really off the route soon gets a good fix out there. If the signal stays poor, the
+     alarm still comes once the bus has been off for 8 s. */
+  const trusted = acc <= 20 && (!S.sawSpeed || (speed != null && isFinite(speed)));
+  if (!S.offRoute && S.overCount >= CONFIRM_FIXES && !trusted && now - (S.offSince || now) < POOR_WAIT) {
+    if (!S.poorSaid) { S.poorSaid = true; logEvent('gps', `${Math.round(nb.d)} m from the route on a poor fix (± ${Math.round(acc)} m): waiting for a good fix`); }
+  } else
   if (!S.offRoute && S.overCount >= CONFIRM_FIXES) {
     S.offRoute = true; S.lastAlert = now; setView('off'); S.detour = null; S.detourAt = 0;
     logEvent('off', `Off route: ${Math.round(nb.d)} m from the route`);

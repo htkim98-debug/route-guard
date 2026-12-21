@@ -11,7 +11,7 @@ for fn in glob.glob("site/data/*/*/*.json"):
     if d.get("bus") != "652X": continue
     for v in d["directions"]:
         p = B.decode(v["poly"]); print("DIR", d["city"], v["headsign"], "first", p[0], "second", p[3])
-        if "Pennant" in v["headsign"] and start is None:
+        if "Pennant" in v["headsign"] and p[0][0] > -33.869:
             k = 1
             while k < len(p) - 1 and B.dist(p[0], p[k]) < 40: k += 1
             start = (p[0], B.bearing(p[0], p[k]))
@@ -28,18 +28,23 @@ def route(locs, label):
         print("   SHAPE", leg["shape"])
     except Exception as e: print("ROUTE", label, "ERROR", e)
 fr = {"lat": -33.87222, "lon": 151.20487}
+fr2 = {"lat": -33.86826, "lon": 151.20434}
+fr3 = {"lat": -33.86879, "lon": 151.20415}
+for f, lab in ((fr2, "from 17:20:16 (reroute)"), (fr3, "from 17:20:10 (reroute)")):
+    route([dict(f, heading=0, heading_tolerance=60), {"lat": s[0], "lon": s[1], "heading": round(h) % 360, "heading_tolerance": 45}], lab)
+    route([dict(f, heading=0, heading_tolerance=60), {"lat": s[0], "lon": s[1]}], lab + " no end heading")
 route([fr, {"lat": s[0], "lon": s[1], "heading": round(h) % 360, "heading_tolerance": 45}], "app (start heading)")
 route([fr, {"lat": s[0], "lon": s[1]}], "no heading")
 route([dict(fr, heading=0, heading_tolerance=60), {"lat": s[0], "lon": s[1], "heading": round(h) % 360, "heading_tolerance": 45}], "bus facing north")
 # Kent Street northbound as the bus drove it: which edges, and are they open to buses that way?
 line = [(-33.87222, 151.20487), (-33.87089, 151.20478), (-33.86985, 151.20466), (-33.86862, 151.20428), (-33.86769, 151.20436), (-33.86705, 151.20433), (-33.86657, 151.20433)]
-req = {"shape": [{"lat": a, "lon": b} for a, b in line], "costing": "bus", "costing_options": dict(bus, bus=dict(bus["bus"], **B.LOOSE)), "shape_match": "map_snap",
+req = {"shape": [{"lat": a, "lon": b} for a, b in line], "costing": "bus", "costing_options": bus, "shape_match": "map_snap",
        "filters": {"attributes": ["edge.names", "edge.way_id", "edge.traversability", "edge.use", "edge.length", "edge.begin_heading", "edge.road_class", "edge.bicycle_type", "edge.lane_count"], "action": "include"}}
 try:
     j = json.loads(A.trace_attributes(json.dumps(req)))
     for e in j.get("edges", []): print("EDGE", e)
 except Exception as e: print("TRACE ERROR", e)
-for la, lo in line[3:]:
+for la, lo in line[3:] + [tuple(s), (-33.86514, 151.20485)]:
     try:
         j = json.loads(A.locate(json.dumps({"locations": [{"lat": la, "lon": lo}], "costing": "bus", "verbose": True})))
         for loc in j:

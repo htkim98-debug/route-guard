@@ -2565,6 +2565,13 @@ function onFix(lat, lon, acc, speed, heading){
       S.prevAlong = along;
       S.minAlong = Math.min(S.minAlong, along);
       if (along - S.minAlong >= START_GO) S.armed = true;
+    } else if (nb.d <= PARALLEL_MAX && S.heading != null && speed != null && speed > 4) {
+      /* On a divided road (motorway) the other carriageway is 20-40 m from the route line: driving along the
+         route the wrong way there, to reach the first stand, is no departure either (652X driven from West
+         Pennant Hills to the City to start towards West Pennant Hills: 20-30 m off the line on the M2, alarms
+         came on after 1.5 km). */
+      back = routeAligned(r.pts, lat, lon, (S.heading + 180) % 360, PARALLEL_MAX) <= 30
+          && routeAligned(r.pts, lat, lon, S.heading, PARALLEL_MAX) > 60;
     }
     if (!back) S.moved += step;
     S.backNow = back;

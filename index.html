@@ -2573,7 +2573,9 @@ function onFix(lat, lon, acc, speed, heading){
       back = routeAligned(r.pts, lat, lon, (S.heading + 180) % 360, PARALLEL_MAX) <= 30
           && routeAligned(r.pts, lat, lon, S.heading, PARALLEL_MAX) > 60;
     }
-    if (!back) S.moved += step;
+    /* only driving near the route counts: a bus far from it is still on its way to the start (652X
+       driven from Milsons Point round the City to its stand in Kent Street: alarms came on 950 m away) */
+    if (!back && nb.d <= PARALLEL_MAX) S.moved += step;
     S.backNow = back;
     if (S.moved >= START_FREE) S.armed = true;
     if (S.armed) {

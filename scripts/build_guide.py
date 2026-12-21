@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 16.9              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 17.0              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -687,6 +687,9 @@ def light_straights(edges, tp, rp, debug=False, near=0.05, wide=0.06):
         if abs(d) >= 25: continue
         before = real(e); after = next((real(g) for g in edges[m + 1:m + 8] if real(g)), [])
         own = ROAD_RANK.get(e.get("road_class"), 7)
+        # on a motorway or its ramps the only lights are ramp meters on the ramps joining it (642X onto the
+        # Gore Hill Freeway: "at the lights, go straight onto Gore Hill Freeway Onramp" said on the motorway)
+        if own == 0 or f.get("road_class") == "motorway": continue
         if after and before and road_key(after[0]) & road_key(before[0]):
             if cr > own: continue
             text = f"at the lights, go straight to stay on {after[0]}"

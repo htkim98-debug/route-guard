@@ -626,6 +626,13 @@ async function findRoute(mode){
     const n = fromName.get(r); if (!n) return;
     if (off.some(o => o !== r && o.desc === r.desc && dname(o) === dname(r) && fromName.get(o) === n)) fromName.delete(r);
   });
+  /* Twins still alike (652X "To West Pennant Hills": one starts in Kent Street near Druitt Street, one in
+     Clarence Street; the trip the other way ends in neither): the street each starts on, where that tells them apart */
+  off.forEach(r => {
+    if (fromName.get(r) || !r.guide || !r.guide.start) return;
+    const twins = off.filter(o => o !== r && o.desc === r.desc && dname(o) === dname(r));
+    if (twins.length && twins.every(o => o.guide && o.guide.start && o.guide.start !== r.guide.start)) fromName.set(r, r.guide.start);
+  });
   all.forEach(r => {
     if (r.src === 'official' && r.desc !== lastDesc) {
       const g = document.createElement('div'); g.className = 'dirgroup'; g.textContent = r.desc; list.appendChild(g); lastDesc = r.desc;
@@ -657,7 +664,8 @@ $('btnBack').addEventListener('click', () => { resetHome(); setMsg(''); });
    A driver finishing one route and heading off to start another (600 done, then a school bus from
    somewhere else): with the bus well away from the chosen route, the app offers to guide it to where
    the route starts (bus roads, like a charter), then turns into the route guard there by itself. */
-const TO_START_M = 400;            // further than this from the route: offer the way to its start
+const TO_START_M = 400;
+const TWIN_AT = 150;              // this close to where another trip to the same place starts: that trip            // further than this from the route: offer the way to its start
 let tsPick = null;
 function routeHead(r){             // the way the route sets off, from its first 40 m or so
   const p = r.pts, a = p[0]; let k = 1;
@@ -675,6 +683,14 @@ async function pickDir(bus, all, r){
   try { h = await Promise.race([hereNow(), new Promise((_, no) => setTimeout(() => no(new Error('slow')), 5000))]); } catch (e) {}
   delete $('toStart').dataset.busy; $('dirHint').textContent = hint;
   if ($('dirPanel').hidden || $('home').hidden) return;      // driver went back while we checked: start nothing
+  /* Standing at the start of another trip to the same place (652X "To West Pennant Hills": the bus at its
+     Kent Street stand, the trip chosen starts in Clarence Street 750 m on): that one is the trip. */
+  if (h && r.pts) {
+    const at = (o, m) => o.pts && o.pts.length > 1 && dist(h[0], h[1], o.pts[0][0], o.pts[0][1]) <= m;
+    const twin = all.find(o => o !== r && o.dest === r.dest && o.desc === r.desc && at(o, TWIN_AT));
+    if (twin && !at(r, TWIN_AT * 2)) { r = twin; S.twinNote = `At the start of the other trip to ${r.dest.replace(/^To\s+/i, '')}${r.guide && r.guide.start ? ' (from ' + r.guide.start + ')' : ''}: using that one`; }
+    else S.twinNote = null;
+  }
   const d = h ? nearest(r.pts, h[0], h[1]).d : 0;
   if (!h || d <= TO_START_M) { start(bus, false, all, r); return; }
   const s0 = r.pts[0], far = dist(h[0], h[1], s0[0], s0[1]);
@@ -2697,6 +2713,7 @@ function start(bus, sim, cands, chosen){
   unlockAudio(); askNotify(); vibrate(100);
   logStart(bus, sim, cands, chosen);
   logEvent('app', NATIVE ? 'Running in the Android app' : 'Running in the web browser (keep the screen on)');
+  if (S.twinNote) { logEvent('app', S.twinNote); S.twinNote = null; }
   say(chosen && chosen.then ? `Going to the start of bus ${chosen.then.bus}.` : chosen && chosen.charter ? `Charter to ${chosen.dest}.` : sim ? `Simulation. Bus ${bus}.` : `Route guard started. Bus ${bus}.`);
   newRun(bus, sim, cands, chosen);
   $('drive').classList.remove('end');

@@ -107,6 +107,7 @@ select,input[type=text],input[type=search],input[type=number]{border:1px solid v
 .toggle{display:flex;align-items:center;gap:10px;font-weight:600}
 .toggle input{width:22px;height:22px;accent-color:var(--accent)}
 .meta{display:flex;gap:16px;flex-wrap:wrap;justify-content:center;color:var(--muted);font-size:14px;font-variant-numeric:tabular-nums}
+#volNote{background:var(--warn);color:#fff;font-weight:700;font-size:18px;padding:10px 16px;border-radius:12px;max-width:32ch}
 #sim-tag{background:var(--warn);color:#fff;font-weight:700;padding:4px 10px;border-radius:99px;font-size:13px}
 .drive-btns{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
 #lock{position:fixed;inset:0;z-index:50;display:flex;align-items:flex-end;justify-content:center;
@@ -340,6 +341,7 @@ select,input[type=text],input[type=search],input[type=number]{border:1px solid v
   <p id="status">FINDING ROUTE</p>
   <div id="dist">— m</div>
   <div id="detail">Waiting for GPS…</div>
+  <div id="volNote" role="alert" hidden>Media volume is low: turn it up to hear the voice.</div>
   <div id="turn" hidden><span class="arrow" id="turnArrow">↑</span><span id="turnText">Follow the route</span></div>
   <div class="meta"><span id="acc">GPS ± — m</span><span id="spd">— km/h</span></div>
   <div class="drive-btns">
@@ -2741,12 +2743,29 @@ function handOver(t){
   vibrate([150, 100, 150]);
   say(`Start of bus ${t.bus}. Route guard on.`);
 }
+/* The voice follows the phone's media volume (642X one morning: media volume 1/15, the voice could hardly be
+   heard). Checked at the start and every 30 s of a trip: below 40%, three beeps on the alarm sound (loud whatever
+   the media volume) and a note on screen; again every 5 minutes while it stays low. */
+const LOW_VOL = 0.4, LOW_VOL_AGAIN = 300000;
+function checkVolume(st){
+  const m = /^(\d+)\/(\d+)$/.exec((st && st.mediaVol) || ''); if (!m || !+m[2] || !S.on || S.finished) return;
+  const low = +m[1] / +m[2] < LOW_VOL;
+  if (low) {
+    if (!S.volLow) logEvent('app', `Media volume low (${st.mediaVol}): the voice may not be heard. Warning beeps`);
+    if (!S.volLow || Date.now() - S.volBeepAt >= LOW_VOL_AGAIN) { S.volBeepAt = Date.now(); beep(3); vibrate([300, 150, 300]); }
+    S.volLow = true; $('volNote').hidden = false;
+  } else if (S.volLow) {
+    S.volLow = false; $('volNote').hidden = true; logEvent('app', `Media volume turned up (${st.mediaVol})`);
+  }
+}
 function startGps(sim, chosen, cands){
   if (sim) runSim(chosen || cands[0]);
   else if (NATIVE && NP.BackgroundGeolocation) {
     clearInterval(S.pingT);
     if (NP.RouteGuard && NP.RouteGuard.ping) S.pingT = setInterval(() => NP.RouteGuard.ping({note: `${document.visibilityState} fixes ${trip ? trip.tr.length : 0}`}).catch(() => {}), 5000);
-    if (NP.RouteGuard) NP.RouteGuard.startTrip().then(st =>
+    clearInterval(S.volT); S.volLow = false; S.volBeepAt = 0; $('volNote').hidden = true;
+    if (NP.RouteGuard && NP.RouteGuard.getStatus) S.volT = setInterval(() => NP.RouteGuard.getStatus().then(checkVolume).catch(() => {}), 30000);
+    if (NP.RouteGuard) NP.RouteGuard.startTrip().then(st => (checkVolume(st), st)).then(st =>
       logEvent('app', `Screen-off mode: CPU kept awake ${st.awake ? 'yes' : 'NO'}, battery limits ${st.batteryFree ? 'off' : 'ON (set Battery to Unrestricted)'}` +
         (st.voice ? `, voice ${st.voice}, media volume ${st.mediaVol}, alarm volume ${st.alarmVol}` : '') +
         `, way back searched by the phone ${NP.CapacitorHttp ? 'yes' : 'NO'}`)).catch(() => {});
@@ -2769,7 +2788,7 @@ function stop(){
   if (trip) { logEvent('stop', 'Stopped'); saveTrip(true); trip = null; }
   S.on = false;
   if (S.watch != null) navigator.geolocation.clearWatch(S.watch); S.watch = null;
-  nativeUnwatch(S.nwatch); S.nwatch = null; clearInterval(S.pingT);
+  nativeUnwatch(S.nwatch); S.nwatch = null; clearInterval(S.pingT); clearInterval(S.volT); $('volNote').hidden = true;
   clearInterval(S.simTimer); S.simTimer = null;
   try { S.wake && S.wake.release(); } catch(e){} S.wake = null;
   if (NATIVE) { try { NP.RouteGuard && NP.RouteGuard.stopTrip().catch(() => {}); } catch(e){} try { NP.KeepAwake && NP.KeepAwake.allowSleep().catch(() => {}); NP.TextToSpeech && NP.TextToSpeech.stop().catch(() => {}); NP.RouteGuard && NP.RouteGuard.stopSpeaking && NP.RouteGuard.stopSpeaking().catch(() => {}); } catch(e){} }

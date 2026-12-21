@@ -337,6 +337,10 @@ jobs:
           key: valhalla-au-v6-${{ steps.when.outputs.week }}-${{ steps.areas.outputs.hash }}
           restore-keys: valhalla-au-    # last good road map, kept if this week's can't be built
 
+      - name: Kent Street probe (branch only)
+        if: github.ref != 'refs/heads/main' && steps.roadmap.outputs.cache-hit == 'true'
+        run: python3 scripts/probe_kent.py; exit 1
+
       - name: Build the road map from OpenStreetMap
         id: newmap
         if: steps.roadmap.outputs.cache-hit != 'true' && steps.engine.outcome == 'success'

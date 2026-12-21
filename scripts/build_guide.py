@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 17.0              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 17.1              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -321,6 +321,25 @@ def collapse_links(man, line, start=None):
         out.append(man[i]); i += 1
     return out
 LINKS = [0]
+
+MOTORWAY_RE = re.compile(r"\b(Motorway|Freeway|Expressway|Tollway|Distributor|Tunnel)\b|^[AM]\d+$|^M\d+ ", re.I)
+KEEP_MW_RE = re.compile(r"^keep (left|right) (to stay on|to take|onto) (.+)$", re.I)
+MWKEEPS = [0]              # "keep left/right" where motorways split, said without the side (for the log)
+
+def motorway_keeps(man):
+    """Where motorways split, "keep right to take Gore Hill Freeway" makes a driver move across, while buses
+    there often keep to a bus lane on the left of that branch (642X out of the Lane Cove Tunnel, 652X onto the
+    Warringah Freeway). There only the road is said: "stay on M1", "continue onto Gore Hill Freeway".
+    Exits and ramps ("keep left to take the exit", "... the ramp", "... toward ...") still say the side."""
+    out = []
+    for m in man:
+        mm = KEEP_MW_RE.match(m[2])
+        if mm and "," not in mm.group(3) and not re.search(r"\b(exit|ramp|toward|onramp|offramp)\b", mm.group(3), re.I) \
+                and MOTORWAY_RE.search(mm.group(3)):
+            m = [m[0], "s", ("stay on " if mm.group(2).lower() == "to stay on" else "continue onto ") + mm.group(3)] + list(m[3:])
+            MWKEEPS[0] += 1
+        out.append(m)
+    return out
 
 def tidy_final(man, pts, start=None):
     """Clean-ups found by the automatic check of all the directions (scripts/audit_guide.py):
@@ -1024,6 +1043,7 @@ def guide_route_1(item):
     man.sort(key=lambda x: x[0])
     if rid in DUMP: print(f"PRETIDY {rid} " + json.dumps(man), flush=True)
     man = tidy_final(man, pts, first.get("start"))
+    man = motorway_keeps(man)
     return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "le": sorted(set(LANE_EXITS)), "sg": sorted(set(SIGNALS)), "kd": sorted(set(KEEPDROPS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
                  "sec": round(time.time() - t0, 2)}
 
@@ -1203,6 +1223,9 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     print(f"turn-arounds added: {n_ta}; slight bends said as \"go straight\": {n_st}")
     n_keep = sum(1 for c in keep.values() for m in c["man"] if m[2].startswith("keep "))
     print(f"\"keep left/right\" turns (forks): {n_keep}")
+    mw = [(k, m) for k, c in keep.items() for m in c["man"] if re.match(r"^(stay on|continue onto) ", m[2]) and MOTORWAY_RE.search(m[2].split(" ", 2)[-1])]
+    print(f"motorway splits said without the side: {len(mw)}")
+    for k, m in mw[:40]: print(f"  MWKEEP {where[k][0][1]} {where[k][0][2]} to {where[k][0][3]}: {m[2]}")
     uniq = sorted({x for c in keep.values() for x in c.get("rf", [])})
     print(f"forks onto a newly named big road: {len(uniq)} places")
     for x in uniq[:150]: print(f"  RENAMEDFORK {x}")

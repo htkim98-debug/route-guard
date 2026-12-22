@@ -1965,21 +1965,22 @@ function standHeading(lat, lon, gpsHeading){
 // points to pass round about, as [bearing off the bus's heading, metres]: near first, then a wider ring
 // (behind and further out) for stands where every near way round needs a U-turn; kept in step with
 // TRIES in scripts/loop_check.py
-// The closest ring (200-250 m) first: round the block by the stand (Parramatta Stand A, Argyle Street: left
-// into Station Street East, Darcy Street, back into Argyle Street, 0.8 km; with 500 m the nearest, the loop went
-// round by Parkes, Wigram and Ada Streets, twice as far)
-const LOOP_TRIES = [[0, 250], [-90, 200], [90, 200], [-45, 250], [45, 250],
+// First a point 40 m behind the bus, passed facing the way the bus faces: the shortest way round the block
+// that comes back along the stand's own road (Parramatta Stand A, Argyle Street: left into Station Street East,
+// Darcy Street, back into Argyle Street; with points 500 m off the nearest tried, the loop went round by
+// Parkes, Wigram and Ada Streets, twice as far). Then the closest ring (200-250 m), then further out.
+const LOOP_TRIES = [[180, 40, true], [0, 250], [-90, 200], [90, 200], [-45, 250], [45, 250],
                     [0, 500], [-90, 500], [90, 500], [-45, 700], [45, 700], [0, 900], [-90, 900], [90, 900],
                     [-135, 700], [135, 700], [180, 600], [0, 1300], [-90, 1300], [90, 1300], [-45, 1300], [45, 1300]];
-const LOOP_WIDE = 13;      // LOOP_TRIES from here on: the wider ring, only when nothing nearer worked
+const LOOP_WIDE = 14;      // LOOP_TRIES from here on: the wider ring, only when nothing nearer worked
 async function loopRoute(lat, lon, heading){
   let best = null, lastErr = null;
-  for (const [i, [db, m]] of LOOP_TRIES.entries()) {
+  for (const [i, [db, m, facing]] of LOOP_TRIES.entries()) {
     if (i === LOOP_WIDE && best) break;                             // the wider ring only when nothing near worked
     const v = offsetPoint(lat, lon, heading + db, m);
     try {
       const r = await busRoute([{lat, lon, name: 'Here', heading},
-                                {lat: v[0], lon: v[1], name: 'Round', via: true},
+                                {lat: v[0], lon: v[1], name: 'Round', via: true, heading: facing ? heading : null},
                                 {lat, lon, name: 'Back here', heading}], heading);
       if (r.road.man.some(x => /u-turn|turn around/i.test(x.text))) continue;    // no turning round on the road
       if (r.km > 8) continue;

@@ -16,6 +16,7 @@ from build_guide import write_config  # noqa: E402
 # (name, lat, lon): a point on the road by the stands (the bus may face either way)
 STANDS = [
     ("Parramatta, Argyle St", -33.81785, 151.00560),
+    ("Parramatta Stand A, Argyle St", -33.81750, 151.00478, (130, 310)),
     ("Castle Hill, Old Castle Hill Rd", -33.73205, 151.00490),
     ("Hornsby, Station St", -33.70250, 151.09826),
     ("Blacktown Station", -33.76850, 150.90640),
@@ -49,8 +50,10 @@ STANDS = [
     ("Hobart, Elizabeth St", -42.88280, 147.32950),
 ]
 # kept in step with LOOP_TRIES in index.html: near first, the wider ring only when nothing near worked
-TRIES = [(0, 500), (-90, 500), (90, 500), (-45, 700), (45, 700), (0, 900), (-90, 900), (90, 900),
+TRIES = [(0, 250), (-90, 200), (90, 200), (-45, 250), (45, 250),
+         (0, 500), (-90, 500), (90, 500), (-45, 700), (45, 700), (0, 900), (-90, 900), (90, 900),
          (-135, 700), (135, 700), (180, 600), (0, 1300), (-90, 1300), (90, 1300), (-45, 1300), (45, 1300)]
+WIDE = 13
 
 
 def offset(lat, lon, brg, m):
@@ -71,7 +74,7 @@ def loop(actor, lat, lon, h):
     """(best (km, turns), tried, U-turn loops) the way the app picks: shortest without a U-turn, up to 8 km."""
     best, tried, left = None, 0, []
     for i, (db, m) in enumerate(TRIES):
-        if i == 8 and best: break
+        if i == WIDE and best: break
         v = offset(lat, lon, h + db, m)
         r = route(actor, {"locations": [{"lat": lat, "lon": lon, "heading": h, "heading_tolerance": 45},
                                         {"lat": round(v[0], 6), "lon": round(v[1], 6), "type": "through"},
@@ -100,8 +103,8 @@ def main(vdir):
     actor = Actor(write_config(vdir))
     ok = 0
     fails = []
-    for name, lat, lon in STANDS:
-        for h in (0, 90, 180, 270):
+    for name, lat, lon, *hs in STANDS:
+        for h in (hs[0] if hs else (0, 90, 180, 270)):
             if not faces(actor, lat, lon, h): continue
             best, tried, left = loop(actor, lat, lon, h)
             if best:

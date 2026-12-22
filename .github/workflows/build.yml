@@ -389,8 +389,6 @@ jobs:
         if: steps.engine.outcome == 'success' && hashFiles('valhalla/tiles/**') != ''
         continue-on-error: true
         timeout-minutes: 10
-        env:
-          LOOP_DEBUG: "-33.8175"
         run: python3 scripts/loop_check.py valhalla
 
       - name: Check the turn guidance for directions that look wrong

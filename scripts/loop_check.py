@@ -50,10 +50,10 @@ STANDS = [
     ("Hobart, Elizabeth St", -42.88280, 147.32950),
 ]
 # kept in step with LOOP_TRIES in index.html: near first, the wider ring only when nothing near worked
-TRIES = [(0, 250), (-90, 200), (90, 200), (-45, 250), (45, 250),
+TRIES = [(-90, 120), (90, 120), (-45, 150), (45, 150), (0, 250), (-90, 200), (90, 200), (-45, 250), (45, 250),
          (0, 500), (-90, 500), (90, 500), (-45, 700), (45, 700), (0, 900), (-90, 900), (90, 900),
          (-135, 700), (135, 700), (180, 600), (0, 1300), (-90, 1300), (90, 1300), (-45, 1300), (45, 1300)]
-WIDE = 13
+WIDE = 17
 
 
 def offset(lat, lon, brg, m):
@@ -73,19 +73,22 @@ def route(actor, req):
 def loop(actor, lat, lon, h):
     """(best (km, turns), tried, U-turn loops) the way the app picks: shortest without a U-turn, up to 8 km."""
     best, tried, left = None, 0, []
+    dbg = bool(os.environ.get("LOOP_DEBUG")) and abs(lat - float(os.environ.get("LOOP_DEBUG") or 0)) < 1e-4
     for i, (db, m) in enumerate(TRIES):
-        if i == WIDE and best: break
+        if i == WIDE and best and not dbg: break
         v = offset(lat, lon, h + db, m)
         r = route(actor, {"locations": [{"lat": lat, "lon": lon, "heading": h, "heading_tolerance": 45},
                                         {"lat": round(v[0], 6), "lon": round(v[1], 6), "type": "through"},
                                         {"lat": lat, "lon": lon, "heading": h, "heading_tolerance": 45}],
                           "costing": "bus", "units": "kilometers"})
+        if dbg:
+            print(f"  try {db},{m} via {v[0]:.5f},{v[1]:.5f}: " + (f"{r[0]:.2f} km " + " / ".join(r[1]) if r else "no route"))
         if not r: continue
         tried += 1
         km, man = r
         if any("U-turn" in t for t in man): left.append(r); continue
         if km <= 8 and (best is None or km < best[0]): best = r
-        if best and best[0] < 1.5: break
+        if best and best[0] < 1.5 and not dbg: break
     return best, tried, left
 
 

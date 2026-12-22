@@ -2192,7 +2192,7 @@ $('logClear').addEventListener('click', () => { if (confirm('Delete all trip log
 const S = { on:false, bus:'', cands:[], route:null, joined:false, offRoute:false, overCount:0, underCount:0,
   lastAlert:0, prev:null, heading:null, watch:null, simTimer:null, wake:null };
 const CONFIRM_FIXES = 2;  // consecutive GPS fixes needed before changing state
-const POOR_WAIT = 8000;   // off the route on poor fixes only: alarm after this long
+const POOR_WAIT = 8000, POOR_WAIT_CANYON = 15000, CANYON_T = 90000;   // off the route on poor fixes only: alarm after this long
 const MAX_ACC = 35;       // ignore fixes worse than ±35 m
 
 function sideOf(lat, lon, nb){
@@ -2468,6 +2468,7 @@ function onFix(lat, lon, acc, speed, heading){
   if (!S.prev || dist(S.prev[0], S.prev[1], lat, lon) > 8) S.prev = [lat, lon];
 
   if (acc > MAX_ACC) {
+    S.lastWeak = Date.now();
     $('detail').textContent = 'Weak GPS signal. Alerts paused until it improves.';
     if (!S.weakAt || Date.now() - S.weakAt > 60000) { S.weakAt = Date.now(); logEvent('gps', `Weak GPS (± ${Math.round(acc)} m), alerts paused`); }
     return;
@@ -2514,12 +2515,19 @@ function onFix(lat, lon, acc, speed, heading){
     over = false;
     if (!S.guessSaid) { S.guessSaid = true; logEvent('gps', `Position without speed (± ${Math.round(acc)} m), ${Math.round(nb.d)} m from the route: not counted`); }
   }
+  /* Between tall buildings (the City): the GPS was weak in the last 90 s. There a fix can drift 30-70 m to one
+     side for 10-20 s while saying ± 11-32 m, and the way it says the bus is heading drifts with it (652X up
+     Kent Street: 25-39 m east of the street at 26 km/h, then 70 m west of it while creeping at King Street;
+     two alarms, the bus never left Kent Street). There "moving along the route" under 50 km/h allows 35° instead
+     of 20° (not after a tunnel at motorway speed, where an exit leaves the route at a small angle),
+     and on poor fixes the alarm waits 15 s instead of 8 s. A turn into a side street is still an alarm. */
+  const canyon = S.lastWeak && Date.now() - S.lastWeak < CANYON_T;
   const alongRoute = over && nb.d <= PARALLEL_MAX && S.heading != null && speed != null && speed > 4 && (() => {
     const P = nb.r.pts; let a = nb.i, b = nb.i + 1;      // route direction over about 30 m each way
     while (a > 0 && dist(P[a][0], P[a][1], P[nb.i][0], P[nb.i][1]) < 30) a--;
     while (b < P.length - 1 && dist(P[b][0], P[b][1], P[nb.i][0], P[nb.i][1]) < 30) b++;
     const rb = bearing(P[a][0], P[a][1], P[b][0], P[b][1]);
-    return Math.abs(((S.heading - rb + 540) % 360) - 180) <= 20;
+    return Math.abs(((S.heading - rb + 540) % 360) - 180) <= (canyon && speed < 14 ? 35 : 20);
   })();
   if (alongRoute) {
     over = false;
@@ -2627,7 +2635,7 @@ function onFix(lat, lon, acc, speed, heading){
      is on the route. A bus really off the route soon gets a good fix out there. If the signal stays poor, the
      alarm still comes once the bus has been off for 8 s. */
   const trusted = acc <= 20 && (!S.sawSpeed || (speed != null && isFinite(speed)));
-  if (!S.offRoute && S.overCount >= CONFIRM_FIXES && !trusted && now - (S.offSince || now) < POOR_WAIT) {
+  if (!S.offRoute && S.overCount >= CONFIRM_FIXES && !trusted && now - (S.offSince || now) < (canyon ? POOR_WAIT_CANYON : POOR_WAIT)) {
     if (!S.poorSaid) { S.poorSaid = true; logEvent('gps', `${Math.round(nb.d)} m from the route on a poor fix (± ${Math.round(acc)} m): waiting for a good fix`); }
   } else
   if (!S.offRoute && S.overCount >= CONFIRM_FIXES) {

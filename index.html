@@ -70,6 +70,7 @@ select,input[type=text],input[type=search],input[type=number]{border:1px solid v
 .mapbtn{border:2px solid var(--line);background:var(--panel);color:var(--ink);border-radius:12px;padding:0 14px;font-weight:700;font-size:15px;cursor:pointer;min-width:72px}
 #pvMap{height:52vh;min-height:260px;border-radius:12px;border:1px solid var(--line)}
 .dirbtn{display:grid;gap:2px;text-align:left;border:2px solid var(--line);background:var(--panel);color:var(--ink);border-radius:12px;padding:14px 16px;cursor:pointer}
+.dirbtn.pick{border-color:var(--accent);box-shadow:0 0 0 2px var(--accent)}
 .dirbtn:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .dirbtn b{font-family:var(--display);font-size:21px;line-height:1.2}
 .dirbtn span{color:var(--muted);font-size:14px}
@@ -650,7 +651,7 @@ async function findRoute(mode){
     if (r.src === 'official' && r.school) {
       const tg = document.createElement('span'); tg.className = 'tag'; tg.textContent = 'School bus'; b.append(tg);
     }
-    b.append(sub); b.addEventListener('click', () => pickDir(bus, all, r));
+    b.append(sub); b._r = r; b.addEventListener('click', () => pickDir(bus, all, r));
     const m = document.createElement('button'); m.className = 'mapbtn'; m.textContent = 'Map';
     m.setAttribute('aria-label', `Show bus ${bus} to ${r.dest.replace(/^To\s+/i, '')} on the map`);
     m.addEventListener('click', () => showPreview(bus, all, r));
@@ -667,7 +668,7 @@ $('btnBack').addEventListener('click', () => { resetHome(); setMsg(''); });
    somewhere else): with the bus well away from the chosen route, the app offers to guide it to where
    the route starts (bus roads, like a charter), then turns into the route guard there by itself. */
 const TO_START_M = 400;
-const TWIN_AT = 150;              // this close to where another trip to the same place starts: that trip            // further than this from the route: offer the way to its start
+const TWIN_AT = 150, END_AT = 300;              // this close to where another trip to the same place starts: that trip            // further than this from the route: offer the way to its start
 let tsPick = null;
 function routeHead(r){             // the way the route sets off, from its first 40 m or so
   const p = r.pts, a = p[0]; let k = 1;
@@ -692,6 +693,28 @@ async function pickDir(bus, all, r){
     const twin = all.find(o => o !== r && o.dest === r.dest && o.desc === r.desc && at(o, TWIN_AT));
     if (twin && !at(r, TWIN_AT * 2)) { r = twin; S.twinNote = `At the start of the other trip to ${r.dest.replace(/^To\s+/i, '')}${r.guide && r.guide.start ? ' (from ' + r.guide.start + ')' : ''}: using that one`; }
     else S.twinNote = null;
+    /* Standing where the chosen trip ends and the other direction starts (637 at Glenorie Shops, "To Glenorie
+       Shops" chosen for the trip to Castle Hill: the whole trip was taken for driving its route the other way to
+       reach the start, no alarm and no turn was said): the other direction is the trip. */
+    const near = (p, m) => dist(h[0], h[1], p[0], p[1]) <= m, ends = o => o.pts && o.pts.length > 1;
+    if (!S.twinNote && near(r.pts[r.pts.length - 1], END_AT) && !near(r.pts[0], END_AT)) {
+      const other = all.filter(o => o !== r && ends(o) && o.dest && o.dest !== r.dest && near(o.pts[0], END_AT))
+        .sort((a, b) => (b.trips || 0) - (a.trips || 0))[0];
+      if (other) {
+        const same = all.filter(o => o.dest === other.dest && ends(o) && near(o.pts[0], END_AT));
+        const a = r.dest.replace(/^To\s+/i, ''), b = other.dest.replace(/^To\s+/i, '');
+        if (same.length === 1) {
+          S.twinNote = `At the end of the trip to ${a}, where the trip to ${b} starts: using that one`;
+          start(bus, false, all, other); return;
+        }
+        // several ways to go from here (637 to Castle Hill: via Mid Dural Road or not): the driver picks one
+        $('dirHint').textContent = `You are where the trip to ${a} ends. Choose a trip to ${b}:`;
+        let first = null;
+        document.querySelectorAll('#dirList .dirbtn').forEach(x => { const on = same.includes(x._r); x.classList.toggle('pick', on); if (on && !first) first = x; });
+        vibrate([150, 100, 150]); if (first) first.scrollIntoView({block: 'center', behavior: 'smooth'});
+        return;
+      }
+    }
   }
   const d = h ? nearest(r.pts, h[0], h[1]).d : 0;
   if (!h || d <= TO_START_M) { start(bus, false, all, r); return; }
@@ -2421,7 +2444,7 @@ function detourGuide(lat, lon, speed){
    The route line stops at the last stop. Once the bus has been on the last part of the route,
    leaving the line (e.g. driving past the final stop to the layover) ends the trip instead of
    sounding off-route alarms. */
-const START_GO = 150, START_FREE = 1500;   // metres: forward progress / any driving that starts the alarms
+const START_GO = 150, START_FREE = 1500, WRONG_WAY_M = 2000;   // metres: forward progress / any driving that starts the alarms
 const CORNER_ALONG = 80, CORNER_NEAR = 60;   // metres: a sharp corner of the line this close counts (see thrHere)
 const SLOW_SPEED = 5.5, SLOW_NEAR = 40, SLOW_WAIT = 8000;   // m/s (20 km/h), metres, ms: see slowHold in onFix
 const PARALLEL_MAX = 50;  // metres: still "on route" when moving alongside it (wide roads)
@@ -2603,6 +2626,19 @@ function onFix(lat, lon, acc, speed, heading){
        driven from Milsons Point round the City to its stand in Kent Street: alarms came on 950 m away) */
     if (!back && nb.d <= PARALLEL_MAX) S.moved += step;
     S.backNow = back;
+    /* Driving the chosen route the other way for 2 km: on the way to its start (from the depot), or the other
+       direction was meant. Said once, so a driver who chose the wrong one can choose again. */
+    if (back) S.backDist = (S.backDist || 0) + step;
+    if (S.backDist >= WRONG_WAY_M && !S.wrongWaySaid && S.route && S.route.dest && !S.route.charter && !S.route.then && S.heading != null) {
+      const o = S.cands.find(c => c !== S.route && c.dest && c.dest !== S.route.dest && c.pts
+        && nearest(c.pts, lat, lon).d <= thr && routeAligned(c.pts, lat, lon, S.heading, thr) <= 30);
+      if (o) {
+        S.wrongWaySaid = true;
+        const a = S.route.dest.replace(/^To\s+/i, ''), b = o.dest.replace(/^To\s+/i, '');
+        logEvent('app', `Driving the route to ${a} the other way for ${(S.backDist / 1000).toFixed(1)} km: alerts wait for its start`);
+        say(`You are driving the route to ${a} the other way. If this trip goes to ${b}, stop and choose that direction.`);
+      }
+    }
     if (S.moved >= START_FREE) S.armed = true;
     if (S.armed) {
       logEvent('gps', 'Bus on its way: off-route alarms on');
@@ -2733,7 +2769,7 @@ function start(bus, sim, cands, chosen){
 function newRun(bus, sim, cands, chosen){
   Object.assign(S, {on:true, bus, cands, route: chosen || (cands.length === 1 ? cands[0] : null), dirLocked: !!chosen,
     finished:false, nearEnd:false, travelled:0, lastOn:null, lastOnRoute:null, detour:null, detourAt:0, detourBusy:false, joined:false, offRoute:false,
-    armed:false, backNow:false, startTurnDone:false, startTurnAt:0, stillFixes:0, armRoute:null, minAlong:0, prevAlong:null, moved:0, prevFix:null, startSaid:false,
+    armed:false, backNow:false, startTurnDone:false, startTurnAt:0, stillFixes:0, armRoute:null, minAlong:0, prevAlong:null, moved:0, prevFix:null, startSaid:false, backDist:0, wrongWaySaid:false,
     overCount:0, underCount:0, lastAlert:0, prev:null, heading:null, flips:0, flipSeen:0});
   $('busTag').textContent = bus; $('sim-tag').hidden = !sim;
   $('dirTag').textContent = S.route ? (S.route.dest ? `Towards ${S.route.dest}` : '') : `Direction: detecting (${cands.length} directions saved)`;

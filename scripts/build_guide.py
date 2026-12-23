@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 17.2              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 17.3              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -522,6 +522,24 @@ FORK_ERR = [0]
 RENAMED_FORKS = []          # forks said because a big road splits where it changes its name (for the log)
 EXIT_USES = {"road", "ramp", "bus", "busway", "service_road", None}
 
+def along_rp(tp, rp, ahead=400, close=60):
+    """Where along rp each point of the matched path tp is: the nearest rp point a little ahead of the last
+    one, not the nearest anywhere. A route that passes the same corner twice (635 at New Line Road: right
+    into James Henty Drive, round the roundabout and back, straight across into David Road) had the
+    lights' "go straight" put at the first pass, beside the right turn, and dropped. Returns a function of a
+    tp index."""
+    rc = cum_dist(rp); at, j = [], 0
+    for p in tp:
+        best, bd, i = j, dist(rp[j], p), j
+        while i + 1 < len(rp) and rc[i + 1] - rc[j] <= ahead:
+            i += 1; d = dist(rp[i], p)
+            if d < bd: best, bd = i, d
+        if bd > close:                 # lost the way (a gap in the matched path): the nearest from here on
+            i2 = min(range(j, len(rp)), key=lambda i: dist(rp[i], p))
+            if dist(rp[i2], p) < bd: best = i2
+        j = best; at.append(best)
+    return lambda t: at[max(0, min(t, len(at) - 1))]
+
 def fork_turns(rp, loose=False, debug=False):
     """Forks the road map's directions leave out: where the road splits into two ways that both carry
     on more or less straight, and the bus takes one of them, with no turn said there because both have
@@ -551,6 +569,7 @@ def fork_turns(rp, loose=False, debug=False):
     edges = j.get("edges") or []
     tp = decode(j["shape"], 1e6) if j.get("shape") else []
     if len(edges) < 2 or not tp: return [], []
+    rpi = along_rp(tp, rp)
     # roundabout exits, counted the way a driver sees them: the roads leaving the roundabout before the
     # bus's own exit (the road map's own count can take in driveways and service lanes: 603 at Perfection
     # Avenue and Merriville Road, said "fifth exit" for the third)
@@ -579,7 +598,7 @@ def fork_turns(rp, loose=False, debug=False):
                 uniq.append(h)
             if len(uniq) < len(arms): n = n % len(uniq) if n % len(uniq) else len(uniq)
             q = tp[min(edges[j].get("end_shape_index", 0), len(tp) - 1)]
-            bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
+            bi = rpi(min(edges[j].get("end_shape_index", 0), len(tp) - 1))
             # the turn from the road before the roundabout to the road after it, by the roads' own headings
             ein, eout = (edges[k - 1].get("end_heading") if k > 0 else None), edges[j + 1].get("begin_heading")
             rbts.append((bi, n + 1, turn(ein, eout) if ein is not None and eout is not None else None))
@@ -603,12 +622,12 @@ def fork_turns(rp, loose=False, debug=False):
         if lane:
             name, entry = lane
             q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
-            bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
+            bi = rpi(min(e.get("end_shape_index", 0), len(tp) - 1))
             side = "left" if d_o < 0 else "right"
             ei = None
             if entry is not None:
                 q2 = tp[min(edges[entry].get("begin_shape_index", 0), len(tp) - 1)]
-                ei = min(range(len(rp)), key=lambda i: dist(rp[i], q2))
+                ei = rpi(min(edges[entry].get("begin_shape_index", 0), len(tp) - 1))
             LANE_EXITS.append(f"{rp[bi][0]:.5f},{rp[bi][1]:.5f} turn {side} onto {name} (out of a service lane of the same name, {round(d_o)} deg)")
             out.append((bi, side[0], f"turn {side} onto {name}", round(d_o), None, ei, name))
             continue
@@ -657,16 +676,16 @@ def fork_turns(rp, loose=False, debug=False):
             text = f"keep {side} to stay on {name}" if stay else f"keep {side} onto {name}" if name else f"keep {side}"
             # where in rp: the end of edge e, found as the nearest rp point to that shape point
             q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
-            bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
+            bi = rpi(min(e.get("end_shape_index", 0), len(tp) - 1))
             if renamed: RENAMED_FORKS.append(f"{rp[bi][0]:.5f},{rp[bi][1]:.5f} {text} (bus {round(d_o)}, other way {round(d_x)})")
             out.append((bi, dr, text, round(d_o), round(d_x), None, None)); break
-    out += light_straights(edges, tp, rp, debug)
+    out += light_straights(edges, tp, rp, rpi, debug)
     return out, rbts
 
 ROAD_RANK = {"motorway": 0, "trunk": 1, "primary": 2, "secondary": 3, "tertiary": 4, "unclassified": 5, "residential": 6}
 SIGNALS = []               # "go straight" said at traffic lights (for the log)
 
-def light_straights(edges, tp, rp, debug=False, near=0.05, wide=0.06):
+def light_straights(edges, tp, rp, rpi, debug=False, near=0.05, wide=0.06):
     """Traffic lights where the bus goes straight across a road: said like a roundabout's "go straight"
     (635 at New Line Road: the bus waits at the lights on David Road and goes straight on into James Henty
     Drive, and nothing was said, so a driver who doesn't know the route can't tell whether to turn).
@@ -693,11 +712,6 @@ def light_straights(edges, tp, rp, debug=False, near=0.05, wide=0.06):
     out, k = [], 0
     while k < len(edges) - 1:
         cr = crossing(k)
-        if debug and (edges[k].get("traffic_signal") or (edges[k].get("end_node") or {}).get("traffic_signal")):
-            e_ = edges[k]; q_ = tp[min(e_.get("end_shape_index", 0), len(tp) - 1)]
-            print(f"SIGDBG {q_[0]:.5f},{q_[1]:.5f} {real(e_)} cr={cr} rbt={e_.get('roundabout')} lit={lit(k)} "
-                  f"xs={[(x.get('road_class'), x.get('use'), x.get('begin_heading')) for x in ((e_.get('end_node') or {}).get('intersecting_edges') or [])]} "
-                  f"eh={e_.get('end_heading')} next={[(real(g), g.get('begin_heading')) for g in edges[k + 1:k + 3]]}", flush=True)
         if cr is None or edges[k].get("roundabout") or not lit(k): k += 1; continue
         m, run = k, 0.0                           # the far half of a divided road
         for j in range(k + 1, len(edges) - 1):
@@ -707,13 +721,9 @@ def light_straights(edges, tp, rp, debug=False, near=0.05, wide=0.06):
             if c2 is not None: m, cr = j, min(cr, c2)
         e, f, k0 = edges[k], edges[m + 1], k
         k = m + 1
-        if "begin_heading" not in f or any(g.get("roundabout") for g in edges[k0:m + 2]):
-            if debug: print(f"SIGDBG skip rbt/heading at k={k0} m={m}", flush=True)
-            continue
+        if "begin_heading" not in f or any(g.get("roundabout") for g in edges[k0:m + 2]): continue
         d = ang(f["begin_heading"] - e["end_heading"])
-        if abs(d) >= 25:
-            if debug: print(f"SIGDBG skip angle {round(d)} at k={k0} m={m} {real(e)} -> {real(f)}", flush=True)
-            continue
+        if abs(d) >= 25: continue
         before = real(e); after = next((real(g) for g in edges[m + 1:m + 8] if real(g)), [])
         own = ROAD_RANK.get(e.get("road_class"), 7)
         # on a motorway or its ramps the only lights are ramp meters on the ramps joining it (642X onto the
@@ -727,7 +737,7 @@ def light_straights(edges, tp, rp, debug=False, near=0.05, wide=0.06):
         elif cr <= own: text = "at the lights, go straight"
         else: continue
         q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
-        bi = min(range(len(rp)), key=lambda i: dist(rp[i], q))
+        bi = rpi(min(e.get("end_shape_index", 0), len(tp) - 1))
         # the next set of lights just along the same road (a city grid, a road crossed in halves far
         # apart): said once
         if out and out[-1][2] == text and dist(rp[out[-1][0]], rp[bi]) < 250: continue

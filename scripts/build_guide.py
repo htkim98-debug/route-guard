@@ -693,6 +693,11 @@ def light_straights(edges, tp, rp, debug=False, near=0.05, wide=0.06):
     out, k = [], 0
     while k < len(edges) - 1:
         cr = crossing(k)
+        if debug and (edges[k].get("traffic_signal") or (edges[k].get("end_node") or {}).get("traffic_signal")):
+            e_ = edges[k]; q_ = tp[min(e_.get("end_shape_index", 0), len(tp) - 1)]
+            print(f"SIGDBG {q_[0]:.5f},{q_[1]:.5f} {real(e_)} cr={cr} rbt={e_.get('roundabout')} lit={lit(k)} "
+                  f"xs={[(x.get('road_class'), x.get('use'), x.get('begin_heading')) for x in ((e_.get('end_node') or {}).get('intersecting_edges') or [])]} "
+                  f"eh={e_.get('end_heading')} next={[(real(g), g.get('begin_heading')) for g in edges[k + 1:k + 3]]}", flush=True)
         if cr is None or edges[k].get("roundabout") or not lit(k): k += 1; continue
         m, run = k, 0.0                           # the far half of a divided road
         for j in range(k + 1, len(edges) - 1):
@@ -702,9 +707,13 @@ def light_straights(edges, tp, rp, debug=False, near=0.05, wide=0.06):
             if c2 is not None: m, cr = j, min(cr, c2)
         e, f, k0 = edges[k], edges[m + 1], k
         k = m + 1
-        if "begin_heading" not in f or any(g.get("roundabout") for g in edges[k0:m + 2]): continue
+        if "begin_heading" not in f or any(g.get("roundabout") for g in edges[k0:m + 2]):
+            if debug: print(f"SIGDBG skip rbt/heading at k={k0} m={m}", flush=True)
+            continue
         d = ang(f["begin_heading"] - e["end_heading"])
-        if abs(d) >= 25: continue
+        if abs(d) >= 25:
+            if debug: print(f"SIGDBG skip angle {round(d)} at k={k0} m={m} {real(e)} -> {real(f)}", flush=True)
+            continue
         before = real(e); after = next((real(g) for g in edges[m + 1:m + 8] if real(g)), [])
         own = ROAD_RANK.get(e.get("road_class"), 7)
         # on a motorway or its ramps the only lights are ramp meters on the ramps joining it (642X onto the

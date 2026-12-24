@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 17.3              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 17.4              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -448,10 +448,15 @@ def drop_spurs(man, line):
 SPURS2 = [0]
 RBTFIX = [0]
 
+LEAN = 20
+
 def roundabout_text(net, exit_n, name="", same=False):
     a = abs(net); ex = f", {ORDINAL[exit_n - 1]} exit" if exit_n and 0 < exit_n <= len(ORDINAL) else ""
     onto = f" onto {name}" if name and not (same and (a <= 40 or a >= 140)) else ""
-    if a <= 40: return f"at the roundabout, go straight ahead{ex}{onto}", "s"
+    # the first exit leaning left is a left turn, the third or later leaning right a right turn (same as
+    # the app: 652X from Shepherds Drive onto New Line Road, first exit 37 degrees left, said "go straight")
+    lean = (exit_n == 1 and net < -LEAN) or (exit_n is not None and exit_n >= 3 and net > LEAN)
+    if a <= 40 and not lean: return f"at the roundabout, go straight ahead{ex}{onto}", "s"
     if a < 140: return f"at the roundabout, turn {'right' if net > 0 else 'left'}{ex}{onto}", "r" if net > 0 else "l"
     return f"at the roundabout, go all the way around{ex}{onto}", "u"
 

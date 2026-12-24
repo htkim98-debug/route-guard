@@ -1246,10 +1246,17 @@ function headingNear(pts, cum, i, after){             // heading over about 25 m
   if (j === i) return null;
   return after ? bearing(pts[i][0],pts[i][1],pts[j][0],pts[j][1]) : bearing(pts[j][0],pts[j][1],pts[i][0],pts[i][1]);
 }
+const LEAN = 20;                 // degrees off straight that a first (or third) exit is said as a turn
 function roundaboutText(net, exitN, name, same){
   const a = Math.abs(net), ex = exitN && ORDINAL[exitN-1] ? `, ${ORDINAL[exitN-1]} exit` : '';
   const onto = name && !(same && (a <= 40 || a >= 140)) ? ` onto ${name}` : '';
-  if (a <= 40) return {text: `at the roundabout, go straight ahead${ex}${onto}`, dir: 'straight'};
+  // the first exit leaning left is a left turn, the third or later leaning right a right turn (round
+  // clockwise, the straight-on road is mostly the second exit): 652X from Shepherds Drive, Cherrybrook,
+  // first exit onto New Line Road 37 degrees to the left was said "go straight ahead", with County Drive
+  // straight on at the second exit and the road arrows showing left for New Line Road
+  if (a <= 40 && !(exitN === 1 && net < -LEAN) && !(exitN >= 3 && net > LEAN))
+    return {text: `at the roundabout, go straight ahead${ex}${onto}`, dir: 'straight'};
+  if (a <= 40) return {text: `at the roundabout, turn ${net > 0 ? 'right' : 'left'}${ex}${onto}`, dir: net > 0 ? 'right' : 'left'};
   if (a < 140) return {text: `at the roundabout, turn ${net > 0 ? 'right' : 'left'}${ex}${onto}`, dir: net > 0 ? 'right' : 'left'};
   return {text: `at the roundabout, go all the way around${ex}${onto}`, dir: 'uturn'};
 }

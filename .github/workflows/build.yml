@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apk
-          key: apk-v6-${{ steps.up.outputs.state }}-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/play-version.properties', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
+          key: apk-v7-${{ steps.up.outputs.state }}-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/play-version.properties', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
 
       - uses: actions/setup-node@v4
         if: steps.apk.outputs.cache-hit != 'true'
@@ -110,6 +110,8 @@ jobs:
           mkdir -p ../../apk && cp app/build/outputs/apk/release/app-release.apk ../../apk/route-guard.apk
           # the bundle for Google Play, signed with the upload key
           UK=../../upload-key; mkdir -p $UK
+          case "$UP_PASS" in MIIK*) echo "DIAG: ANDROID_UPLOAD_PASS holds a key's text, not a password";; *) echo "DIAG: ANDROID_UPLOAD_PASS is not a key's text";; esac
+          if [ -s $UK/upload.jks ]; then keytool -list -keystore $UK/upload.jks -storepass:env UP_PASS >/dev/null 2>&1 && echo "DIAG: the password opens the kept key" || echo "DIAG: the password does not open the kept key"; fi
           # the key saved as a secret (copied by hand: spaces and line breaks taken out); checked against the
           # key kept in the build cache, which is used if the secret can't be read
           if [ -n "$UP_B64" ]; then

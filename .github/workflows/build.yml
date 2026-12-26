@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apk
-          key: apk-v4-${{ steps.up.outputs.state }}-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/play-version.properties', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
+          key: apk-v5-${{ steps.up.outputs.state }}-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/play-version.properties', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
 
       - uses: actions/setup-node@v4
         if: steps.apk.outputs.cache-hit != 'true'
@@ -113,8 +113,10 @@ jobs:
           # the key saved as a secret (copied by hand: spaces and line breaks taken out); checked against the
           # key kept in the build cache, which is used if the secret can't be read
           if [ -n "$UP_B64" ]; then
-            clean=$(printf %s "$UP_B64" | tr -d ' \r\n\t')
-            echo "ANDROID_UPLOAD_KEY_B64: ${#UP_B64} characters, ${#clean} without spaces and line breaks $([ -s $UK/upload.jks ] && echo "(the kept key's text: $(base64 -w0 $UK/upload.jks | wc -c), starts $(base64 -w0 $UK/upload.jks | cut -c1-6), ends $(base64 -w0 $UK/upload.jks | rev | cut -c1-6 | rev); the secret starts ${clean:0:6}, ends ${clean: -6})")"
+            clean=$(printf %s "$UP_B64" | tr -cd 'A-Za-z0-9+/=')
+            extra=$(printf %s "$UP_B64" | tr -d 'A-Za-z0-9+/=' | od -An -c | tr -s ' ' | head -c 200)
+            echo "Characters in the secret that are not part of a key's text (taken out): [$extra]"
+            echo "ANDROID_UPLOAD_KEY_B64: ${#UP_B64} characters, ${#clean} once those are taken out $([ -s $UK/upload.jks ] && echo "(the kept key's text: $(base64 -w0 $UK/upload.jks | wc -c), starts $(base64 -w0 $UK/upload.jks | cut -c1-6), ends $(base64 -w0 $UK/upload.jks | rev | cut -c1-6 | rev); the secret starts ${clean:0:6}, ends ${clean: -6})")"
             if printf %s "$clean" | base64 -d > sec.jks 2>/dev/null && [ -n "$UP_PASS" ] && keytool -list -keystore sec.jks -storepass:env UP_PASS >/dev/null 2>&1; then
               if [ -s $UK/upload.jks ] && ! cmp -s sec.jks $UK/upload.jks; then echo "::warning::ANDROID_UPLOAD_KEY_B64 is a different key from the one made here: using the secret"; fi
               mv sec.jks $UK/upload.jks; echo "::notice::Upload key: from the ANDROID_UPLOAD_KEY_B64 secret"

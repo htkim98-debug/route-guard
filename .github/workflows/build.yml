@@ -110,7 +110,20 @@ jobs:
           mkdir -p ../../apk && cp app/build/outputs/apk/release/app-release.apk ../../apk/route-guard.apk
           # the bundle for Google Play, signed with the upload key
           UK=../../upload-key; mkdir -p $UK
-          if [ -n "$UP_B64" ]; then echo "$UP_B64" | base64 -d > $UK/upload.jks; fi
+          # the key saved as a secret (copied by hand: spaces and line breaks taken out); checked against the
+          # key kept in the build cache, which is used if the secret can't be read
+          if [ -n "$UP_B64" ]; then
+            clean=$(printf %s "$UP_B64" | tr -d ' \r\n\t')
+            echo "ANDROID_UPLOAD_KEY_B64: ${#UP_B64} characters, ${#clean} without spaces and line breaks (the key file's text is 3524)"
+            if printf %s "$clean" | base64 -d > sec.jks 2>/dev/null && [ -n "$UP_PASS" ] && keytool -list -keystore sec.jks -storepass:env UP_PASS >/dev/null 2>&1; then
+              if [ -s $UK/upload.jks ] && ! cmp -s sec.jks $UK/upload.jks; then echo "::warning::ANDROID_UPLOAD_KEY_B64 is a different key from the one made here: using the secret"; fi
+              mv sec.jks $UK/upload.jks; echo "::notice::Upload key: from the ANDROID_UPLOAD_KEY_B64 secret"
+            else
+              echo "::warning::ANDROID_UPLOAD_KEY_B64 can't be read as the upload key (copied in part?)" \
+                "$([ -s $UK/upload.jks ] && echo ': using the key kept in the build cache' || echo ': no other copy here')"
+              rm -f sec.jks
+            fi
+          fi
           if [ ! -s $UK/upload.jks ] && [ -n "$UP_PASS" ]; then
             if [ ${#UP_PASS} -lt 6 ]; then echo "::error::ANDROID_UPLOAD_PASS must be at least 6 characters"; exit 1; fi
             echo "::notice::Making the Google Play upload key"

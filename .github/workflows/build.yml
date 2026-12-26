@@ -34,12 +34,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # whether the Google Play upload key is set up (GitHub secrets); the app is built again when that changes
+      - name: Upload key for Google Play
+        id: up
+        env:
+          UP_PASS: ${{ secrets.ANDROID_UPLOAD_PASS }}
+          UP_B64: ${{ secrets.ANDROID_UPLOAD_KEY_B64 }}
+        run: echo "state=p${{ secrets.ANDROID_UPLOAD_PASS != '' }}-k${{ secrets.ANDROID_UPLOAD_KEY_B64 != '' }}" >> "$GITHUB_OUTPUT"
+
       - name: Reuse the last app build
         id: apk
         uses: actions/cache@v4
         with:
           path: apk
-          key: apk-v2-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
+          key: apk-v3-${{ steps.up.outputs.state }}-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/play-version.properties', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
 
       - uses: actions/setup-node@v4
         if: steps.apk.outputs.cache-hit != 'true'
@@ -63,11 +71,23 @@ jobs:
           path: signing
           key: android-signing-v1
 
+      # The upload key for Google Play (separate from the APK's key): from the ANDROID_UPLOAD_KEY_B64 secret,
+      # or made here once with the password in the ANDROID_UPLOAD_PASS secret (typed in by the owner on
+      # GitHub, never in the repository or a chat) and kept in the build cache until it is saved as a secret
+      - name: Restore the upload key
+        if: steps.apk.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: upload-key
+          key: android-upload-v1
+
       - name: Build the app
         if: steps.apk.outputs.cache-hit != 'true'
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
           KS_SECRET_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          UP_PASS: ${{ secrets.ANDROID_UPLOAD_PASS }}
+          UP_B64: ${{ secrets.ANDROID_UPLOAD_KEY_B64 }}
         run: |
           mkdir -p signing
           if [ -n "$KS_B64" ] && [ -n "$KS_SECRET_PASS" ]; then
@@ -86,9 +106,34 @@ jobs:
           python3 ../scripts/patch_android.py
           npx cap sync android
           cp ../signing/release.jks android/app/release.jks
-          cd android && ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
+          cd android && ./gradlew assembleRelease --no-daemon --stacktrace
           mkdir -p ../../apk && cp app/build/outputs/apk/release/app-release.apk ../../apk/route-guard.apk
-          cp app/build/outputs/bundle/release/app-release.aab ../../apk/route-guard.aab   # for Google Play
+          # the bundle for Google Play, signed with the upload key
+          UK=../../upload-key; mkdir -p $UK
+          if [ -n "$UP_B64" ]; then echo "$UP_B64" | base64 -d > $UK/upload.jks; fi
+          if [ ! -s $UK/upload.jks ] && [ -n "$UP_PASS" ]; then
+            if [ ${#UP_PASS} -lt 6 ]; then echo "::error::ANDROID_UPLOAD_PASS must be at least 6 characters"; exit 1; fi
+            echo "::notice::Making the Google Play upload key"
+            keytool -genkeypair -storetype PKCS12 -keystore $UK/upload.jks -storepass:env UP_PASS -keypass:env UP_PASS \
+              -alias upload -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Route Guard"
+            base64 -w0 $UK/upload.jks > $UK/upload-key-base64.txt
+            echo "NEW_UPLOAD=1" >> "$GITHUB_ENV"
+          fi
+          if [ -s $UK/upload.jks ] && [ -n "$UP_PASS" ]; then
+            cp $UK/upload.jks upload.jks
+            esc=$(printf %s "$UP_PASS" | sed 's/\\/\\\\/g')
+            printf 'storeFile=upload.jks\nstorePassword=%s\nkeyAlias=upload\nkeyPassword=%s\n' "$esc" "$esc" > keystore.properties
+            PLAY_BUNDLE=1 ./gradlew bundleRelease --no-daemon --stacktrace
+            rm -f keystore.properties upload.jks
+            cp app/build/outputs/bundle/release/app-release.aab ../../apk/route-guard.aab   # for Google Play
+            keytool -printcert -jarfile ../../apk/route-guard.aab | grep -E "Owner|SHA256" | head -3
+          else
+            echo "::notice::No Google Play bundle: the ANDROID_UPLOAD_PASS secret is not set"
+          fi
+          # the permissions the app asks for (the manifest merged from the app and its plugins)
+          MF=$(find app/build/intermediates -path '*release*' -name AndroidManifest.xml | xargs grep -l 'uses-permission' | head -1)
+          echo "Permissions (from $MF):"; grep -o 'uses-permission[^>]*android:name="[^"]*"' "$MF" | sed 's/.*name="//; s/"$//' | sort -u
+          if grep -q ACCESS_BACKGROUND_LOCATION "$MF"; then echo "::warning::The app asks for ACCESS_BACKGROUND_LOCATION"; else echo "::notice::No ACCESS_BACKGROUND_LOCATION in the app"; fi
           ls -la ../../apk
 
       - name: Keep the new signing key
@@ -97,6 +142,25 @@ jobs:
         with:
           path: signing
           key: android-signing-v1
+
+      - name: Keep the new upload key
+        if: steps.apk.outputs.cache-hit != 'true' && env.NEW_UPLOAD == '1'
+        uses: actions/cache/save@v4
+        with:
+          path: upload-key
+          key: android-upload-v1
+
+      # The new upload key, for the owner to download once and keep safe (it is locked with their
+      # password); deleted after a day
+      - name: Hand over the new upload key
+        if: steps.apk.outputs.cache-hit != 'true' && env.NEW_UPLOAD == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: play-upload-key
+          path: |
+            upload-key/upload.jks
+            upload-key/upload-key-base64.txt
+          retention-days: 1
 
       - uses: actions/upload-artifact@v4
         with:

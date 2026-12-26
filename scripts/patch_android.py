@@ -1,8 +1,10 @@
 """Adjust the Android project that `npx cap add android` generates for Route Guard.
 
 Run from android-app/ after `npx cap add android`:  python3 ../scripts/patch_android.py
-- version code from the build number, so a new APK installs over the old one;
-- release signing from the keystore at android/app/release.jks (password in KS_PASS);
+- version code from the build number, so a new APK installs over the old one; the Google Play bundle
+  (PLAY_BUNDLE=1) takes its version from android-app/play-version.properties;
+- APK signing from the keystore at android/app/release.jks (password in KS_PASS); the bundle is
+  signed with the upload key in android/keystore.properties;
 - no code shrinking (keeps every plugin class);
 - Google Play billing for the trial and purchase;
 - a name for the "Route Guard is running" notification channel;
@@ -18,8 +20,18 @@ def edit(path, fn):
 run = os.environ.get('GITHUB_RUN_NUMBER', '1')
 
 def app_gradle(s):
-    s = re.sub(r'versionCode \d+', f'versionCode {run}', s)
-    s = re.sub(r'versionName "[^"]*"', f'versionName "1.{run}"', s)
+    # the APK (installed by hand) counts up with the build number, so a new one installs over the old;
+    # the bundle for Google Play (PLAY_BUNDLE=1) has its own version, from android-app/play-version.properties
+    s = re.sub(r'versionCode \d+', f"versionCode(System.getenv('PLAY_BUNDLE') ? playVersion['versionCode'] as Integer : {run})", s)
+    s = re.sub(r'versionName "[^"]*"', f"versionName(System.getenv('PLAY_BUNDLE') ? playVersion['versionName'] : \"1.{run}\")", s)
+    s = s.replace('android {', '''def playVersion = new Properties()
+rootProject.file('../play-version.properties').withInputStream { playVersion.load(it) }
+// the upload key for Google Play: android/keystore.properties (written by the build from GitHub secrets)
+def uploadKey = new Properties()
+def uploadKeyFile = rootProject.file('keystore.properties')
+if (uploadKeyFile.exists()) uploadKeyFile.withInputStream { uploadKey.load(it) }
+
+android {''', 1)
     s = s.replace('minifyEnabled true', 'minifyEnabled false')
     s = s.replace('    buildTypes {', '''    signingConfigs {
         release {
@@ -28,9 +40,17 @@ def app_gradle(s):
             keyAlias 'routeguard'
             keyPassword System.getenv('KS_PASS')
         }
+        upload {
+            if (uploadKeyFile.exists()) {
+                storeFile rootProject.file(uploadKey['storeFile'])
+                storePassword uploadKey['storePassword']
+                keyAlias uploadKey['keyAlias']
+                keyPassword uploadKey['keyPassword']
+            }
+        }
     }
     buildTypes {''', 1)
-    s = s.replace("            minifyEnabled false\n", "            minifyEnabled false\n            signingConfig signingConfigs.release\n", 1)
+    s = s.replace("            minifyEnabled false\n", "            minifyEnabled false\n            signingConfig(System.getenv('PLAY_BUNDLE') ? signingConfigs.upload : signingConfigs.release)\n", 1)
     # Google Play billing: free trial, then the one-time purchase (native/Licence.java)
     s = s.replace('dependencies {', "dependencies {\n    implementation 'com.android.billingclient:billing:8.0.0'", 1)
     return s

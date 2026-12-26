@@ -1,0 +1,5 @@
+# Signing keys and their passwords: never in the repository
+keystore.properties
+*.jks
+*.keystore
+signing/

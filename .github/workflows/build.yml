@@ -114,7 +114,7 @@ jobs:
           # key kept in the build cache, which is used if the secret can't be read
           if [ -n "$UP_B64" ]; then
             clean=$(printf %s "$UP_B64" | tr -d ' \r\n\t')
-            echo "ANDROID_UPLOAD_KEY_B64: ${#UP_B64} characters, ${#clean} without spaces and line breaks (the key file's text is 3524)"
+            echo "ANDROID_UPLOAD_KEY_B64: ${#UP_B64} characters, ${#clean} without spaces and line breaks $([ -s $UK/upload.jks ] && echo "(the kept key's text: $(base64 -w0 $UK/upload.jks | wc -c), starts $(base64 -w0 $UK/upload.jks | cut -c1-6), ends $(base64 -w0 $UK/upload.jks | rev | cut -c1-6 | rev); the secret starts ${clean:0:6}, ends ${clean: -6})")"
             if printf %s "$clean" | base64 -d > sec.jks 2>/dev/null && [ -n "$UP_PASS" ] && keytool -list -keystore sec.jks -storepass:env UP_PASS >/dev/null 2>&1; then
               if [ -s $UK/upload.jks ] && ! cmp -s sec.jks $UK/upload.jks; then echo "::warning::ANDROID_UPLOAD_KEY_B64 is a different key from the one made here: using the secret"; fi
               mv sec.jks $UK/upload.jks; echo "::notice::Upload key: from the ANDROID_UPLOAD_KEY_B64 secret"

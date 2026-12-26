@@ -348,7 +348,7 @@ jobs:
             python3 scripts/build_gtfs.py nt site/data "${feeds[@]}" || echo "::warning::Northern Territory routes not built"
           else echo "::warning::No Northern Territory timetables today"; fi
           rm -rf nt
-          cp index.html sw.js site/
+          cp index.html sw.js privacy.html site/
           touch site/.nojekyll
 
       # ---- Turn guidance for every route, worked out here once instead of on the phone while driving,

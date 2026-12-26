@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apk
-          key: apk-v6-${{ steps.up.outputs.state }}-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/play-version.properties', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
+          key: apk-v7-${{ steps.up.outputs.state }}-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/play-version.properties', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
 
       - uses: actions/setup-node@v4
         if: steps.apk.outputs.cache-hit != 'true'
@@ -134,7 +134,12 @@ jobs:
             base64 -w0 $UK/upload.jks > $UK/upload-key-base64.txt
             echo "NEW_UPLOAD=1" >> "$GITHUB_ENV"
           fi
-          if [ -s $UK/upload.jks ] && [ -n "$UP_PASS" ]; then
+          # a password that doesn't open the key (the key's text saved as the password, say): no bundle, said
+          # in the log, and the rest of the build (APK, website) goes on
+          if [ -s $UK/upload.jks ] && [ -n "$UP_PASS" ] && ! keytool -list -keystore $UK/upload.jks -storepass:env UP_PASS >/dev/null 2>&1; then
+            case "$UP_PASS" in MIIK*) why="it holds the key's text, not the password";; *) why="it is not the password the key was made with";; esac
+            echo "::warning::No Google Play bundle: ANDROID_UPLOAD_PASS doesn't open the upload key ($why)"
+          elif [ -s $UK/upload.jks ] && [ -n "$UP_PASS" ]; then
             cp $UK/upload.jks upload.jks
             esc=$(printf %s "$UP_PASS" | sed 's/\\/\\\\/g')
             printf 'storeFile=upload.jks\nstorePassword=%s\nkeyAlias=upload\nkeyPassword=%s\n' "$esc" "$esc" > keystore.properties

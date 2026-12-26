@@ -72,6 +72,8 @@ edit('android/app/src/main/AndroidManifest.xml', lambda s: s.replace(
     '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.INTERNET" />\n'
     '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n'
+    # Google Play: Play Console lets in-app products (route_guard_unlock) be made only for an app that asks for this
+    '    <uses-permission android:name="com.android.vending.BILLING" />\n'
     '    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />\n'
     '    <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>'))
 

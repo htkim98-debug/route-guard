@@ -68,13 +68,24 @@ import shutil
 src_dir = 'android/app/src/main/java/io/github/htkim98debug/routeguard'
 for f in ('MainActivity.java', 'RouteGuardPlugin.java', 'Licence.java'):
     shutil.copy(os.path.join('native', f), os.path.join(src_dir, f))
-edit('android/app/src/main/AndroidManifest.xml', lambda s: s.replace(
-    '<uses-permission android:name="android.permission.INTERNET" />',
-    '<uses-permission android:name="android.permission.INTERNET" />\n'
-    '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n'
-    # Google Play: Play Console lets in-app products (route_guard_unlock) be made only for an app that asks for this
-    '    <uses-permission android:name="com.android.vending.BILLING" />\n'
-    '    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />\n'
-    '    <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>'))
+def manifest(s):
+    s = s.replace(
+        '<uses-permission android:name="android.permission.INTERNET" />',
+        '<uses-permission android:name="android.permission.INTERNET" />\n'
+        '    <uses-permission android:name="android.permission.WAKE_LOCK" />\n'
+        # Google Play: Play Console lets in-app products (route_guard_unlock) be made only for an app that asks for this
+        '    <uses-permission android:name="com.android.vending.BILLING" />\n'
+        '    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />\n'
+        # the notification plugin asks for exact alarms, which Google Play allows only for alarm and calendar
+        # apps: Route Guard only shows its notifications at once, never at a set time
+        '    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" tools:node="remove" />\n'
+        '    <queries><intent><action android:name="android.intent.action.TTS_SERVICE" /></intent></queries>')
+    if 'xmlns:tools=' not in s:
+        s = s.replace('<manifest xmlns:android="http://schemas.android.com/apk/res/android"',
+                      '<manifest xmlns:android="http://schemas.android.com/apk/res/android"'
+                      ' xmlns:tools="http://schemas.android.com/tools"', 1)
+    assert 'xmlns:tools=' in s, 'manifest: no tools namespace'
+    return s
+edit('android/app/src/main/AndroidManifest.xml', manifest)
 
 print('patch_android: done, versionCode', run)

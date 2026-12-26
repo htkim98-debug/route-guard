@@ -47,7 +47,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: apk
-          key: apk-v8-${{ steps.up.outputs.state }}-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/play-version.properties', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
+          key: apk-v9-${{ steps.up.outputs.state }}-${{ hashFiles('android-app/package.json', 'android-app/package-lock.json', 'android-app/capacitor.config.json', 'android-app/play-version.properties', 'android-app/www/**', 'android-app/native/**', 'scripts/patch_android.py') }}
 
       - uses: actions/setup-node@v4
         if: steps.apk.outputs.cache-hit != 'true'
@@ -154,6 +154,7 @@ jobs:
           MF=$(find app/build/intermediates -path '*release*' -name AndroidManifest.xml | xargs grep -l 'uses-permission' | head -1)
           echo "Permissions (from $MF):"; grep -o 'uses-permission[^>]*android:name="[^"]*"' "$MF" | sed 's/.*name="//; s/"$//' | sort -u
           if grep -q ACCESS_BACKGROUND_LOCATION "$MF"; then echo "::warning::The app asks for ACCESS_BACKGROUND_LOCATION"; else echo "::notice::No ACCESS_BACKGROUND_LOCATION in the app"; fi
+          if grep -q SCHEDULE_EXACT_ALARM "$MF"; then echo "::warning::The app asks for SCHEDULE_EXACT_ALARM"; else echo "::notice::No SCHEDULE_EXACT_ALARM in the app"; fi
           ls -la ../../apk
 
       - name: Keep the new signing key

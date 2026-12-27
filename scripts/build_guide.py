@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 17.4              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 17.5              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -339,6 +339,27 @@ def motorway_keeps(man):
                 and any(MOTORWAY_RE.search(n.strip()) for n in road.split("/")):
             m = [m[0], "s", ("stay on " if mm.group(2).lower() == "to stay on" else "continue onto ") + mm.group(3)] + list(m[3:])
             MWKEEPS[0] += 1
+        out.append(m)
+    return out
+
+STRAIGHT_DEG = 12          # the bus's way bends less than this: a "keep left/right" there is said as the road alone
+STRAIGHTKEEPS = []         # "keep left/right" said as the road alone where the bus goes straight on (for the log)
+
+def straight_keeps(man, pts):
+    """"Keep left to stay on Pennant Hills Road" where the bus goes straight on and the road map only has the
+    road splitting off ways on both sides (625 at James Ruse Drive: exits to James Ruse Drive peel off left
+    and right, the bus keeps straight on): the side makes a driver look for a fork that isn't there. Said
+    as the road alone: "stay on Pennant Hills Road", "continue onto ...". Exits and ramps ("keep left to
+    take the exit", "... the ramp", "... toward ...") and forks the bus bends into still say the side."""
+    line = Line(pts); out = []
+    for m in man:
+        mm = KEEP_MW_RE.match(m[2])
+        road = re.split(r" toward ", mm.group(3))[0] if mm else ""
+        if mm and "," not in mm.group(3) and not re.search(r"\b(exit|ramp|onramp|offramp)\b", road, re.I) \
+                and max(abs(line.turn_at(m[0], 20)), abs(line.turn_at(m[0], 40))) < STRAIGHT_DEG:
+            text = ("stay on " if mm.group(2).lower() == "to stay on" else "continue onto ") + mm.group(3)
+            p0 = line.at(m[0]); STRAIGHTKEEPS.append(f"{p0[0]:.5f},{p0[1]:.5f} {m[2]} -> {text}")
+            m = [m[0], "s", text] + list(m[3:])
         out.append(m)
     return out
 
@@ -838,7 +859,7 @@ def guide_route_1(item):
     """Turn list for one route shape: [[s, dir, text], ...] along the timetable line, plus problems."""
     rid, poly = item
     t0 = time.time()
-    RENAMED_FORKS.clear(); SIGNALS.clear(); FLIPS.clear(); LANE_EXITS.clear(); KEEPDROPS.clear()
+    RENAMED_FORKS.clear(); SIGNALS.clear(); FLIPS.clear(); LANE_EXITS.clear(); KEEPDROPS.clear(); STRAIGHTKEEPS.clear()
     pts = decode(poly)
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
@@ -1070,7 +1091,8 @@ def guide_route_1(item):
     if rid in DUMP: print(f"PRETIDY {rid} " + json.dumps(man), flush=True)
     man = tidy_final(man, pts, first.get("start"))
     man = motorway_keeps(man)
-    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "le": sorted(set(LANE_EXITS)), "sg": sorted(set(SIGNALS)), "kd": sorted(set(KEEPDROPS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
+    man = straight_keeps(man, pts)
+    return rid, {"v": CACHE_V, "rf": sorted(set(RENAMED_FORKS)), "fl": sorted(set(FLIPS)), "le": sorted(set(LANE_EXITS)), "sg": sorted(set(SIGNALS)), "kd": sorted(set(KEEPDROPS)), "sk": sorted(set(STRAIGHTKEEPS)), "ok": sum(b - a for a, b in miss) < total - 1, "man": man, "miss": miss, "issues": issues, "spurs": spurs, "start": first.get("start"),
                  "sec": round(time.time() - t0, 2)}
 
 
@@ -1282,6 +1304,11 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     for x in uniq[:600]:
         bus = next((f"{w[1]} {w[2]}" for k, c in keep.items() if x in c.get("kd", []) for w in where.get(k, [])), "")
         print(f"  KEEPDROP {x} | {bus}")
+    uniq = sorted({x for c in keep.values() for x in c.get("sk", [])})
+    print(f"\"keep left/right\" said as the road alone where the bus goes straight on: {len(uniq)} places")
+    for x in uniq[:800]:
+        bus = next((f"{w[1]} {w[2]}" for k, c in keep.items() if x in c.get("sk", []) for w in where.get(k, [])), "")
+        print(f"  STRAIGHTKEEP {x} | {bus}")
     tmp = cache_path + ".tmp"
     with open(tmp, "w") as f: json.dump(keep, f, separators=(",", ":"))
     os.replace(tmp, cache_path)

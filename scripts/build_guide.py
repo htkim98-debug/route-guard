@@ -983,7 +983,7 @@ def guide_route_1(item):
                 m0, ml = raw[pmi[k]], raw[pmi[later[-1]]]
                 net = roundabout_turn(rp, rc, min(m0["b"], len(rp) - 1), min(ml["e"], len(rp) - 1))
                 text, dr = roundabout_text(net, m0.get("roundabout_exit_count"), mm.group(1))
-                if rid in DUMP: print(f"SPURRBT {rid} {x[3][0]/1000:.2f} km: {x[3][2]} -> {text}")
+                print(f"SPURRBT {rid} {x[3][0]/1000:.2f} km: {x[3][2]} -> {text}")
                 x[3][1], x[3][2] = dr, text; SPURRBT[0] += 1
             kept = [x for j, x in enumerate(pm) if j not in drop]
             fk, rbts = fork_turns(rp, loose, rid in DUMP)

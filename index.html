@@ -868,7 +868,7 @@ $('fileIn').addEventListener('change', async e => {
    because the app runs a location service with a "Route Guard is running" notification. */
 const NATIVE = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
 const NP = NATIVE ? (window.Capacitor.Plugins || {}) : {};
-let nativeSpeaking = 0, nativeNotifyReady = false;
+let nativeSpeaking = 0, nativeSpeakingUntil = 0, nativeNotifyReady = false;
 
 /* Free trial and purchase (Google Play installs of the app only; native/Licence.java).
    Free on 3 days the driver actually drives (any number of trips on those days; simulations
@@ -927,6 +927,7 @@ function nativeSay(text){
   const R = NP.RouteGuard, T = NP.TextToSpeech;
   if (!(R && R.speak) && !T) return;
   const id = ++nativeSpeaking;
+  nativeSpeakingUntil = Date.now() + 4000 + 90 * text.length;     // longer than the message takes to say
   // The app's own voice (navigation guidance, plays with the phone locked); older installs: the plugin.
   (R && R.speak ? R.speak({text}) : T.speak({text, lang: 'en-AU', rate: 0.95, pitch: 1, volume: 1, queueStrategy: 0}))
     .catch(e => { if (!nativeSay.failed) { nativeSay.failed = true; logEvent('voice', 'Voice failed: ' + ((e && e.message) || e)); } })
@@ -1596,6 +1597,13 @@ function progressOn(G, lat, lon, windowed){
 }
 function sayGuide(text){
   if (Date.now() < (S.holdUntil || 0)) return false;
+  // The phone's voice not saying it has finished long after the message should have ended (635 on Highs Road
+  // after "turn around and come back": nothing more was said for 4 minutes, the right turn into Taylor Street
+  // at the roundabout included): taken as finished, so the guidance carries on
+  if (NATIVE && nativeSpeaking && Date.now() > nativeSpeakingUntil) {
+    logEvent('voice', `Voice still busy ${Math.round((Date.now() - nativeSpeakingUntil) / 1000)} s after the message should have ended: carrying on`);
+    nativeSpeaking = 0;
+  }
   if (NATIVE && nativeSpeaking) return false;
   try { if (!NATIVE && window.speechSynthesis && speechSynthesis.speaking) return false; } catch(e){}
   say(text); return true;

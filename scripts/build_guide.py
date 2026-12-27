@@ -21,7 +21,7 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 17.5              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+CACHE_V = 17.6              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
                            # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
 
 # ---------- geometry ----------
@@ -216,6 +216,7 @@ def merge_tangles(man, pts):
         i = j + 1
     return out
 MERGED = [0]
+SPURRBT = [0]   # roundabouts said for the road after a side-street detour of the matcher
 
 NAMELESS_RE = re.compile(r"^(turn|bear|keep) (left|right)$")
 
@@ -926,7 +927,7 @@ def guide_route_1(item):
                                        "lon": round(run_at[1], 5), "detail": f"road map up to {round(run_max)} m from the route line for {round(rc[i] - run_start)} m"})
                     run_start = None
             # turns, placed along the timetable line
-            where_s = track(line, rp, rc); pm = []
+            where_s = track(line, rp, rc); pm = []; pmi = []     # pmi: each turn's step in raw
             for mi, m in enumerate(raw):
                 if m["type"] not in ROAD_TYPES: continue
                 bi = min(m["b"], len(rp) - 1)
@@ -935,7 +936,7 @@ def guide_route_1(item):
                 if m["type"] == 26:
                     net = roundabout_turn(rp, rc, bi, min(m["e"], len(rp) - 1))
                     text, dr = roundabout_text(net, m.get("roundabout_exit_count"), *roundabout_exit_name(raw, mi))
-                    pm.append((s, rc[bi], m["type"], [round(sg), dr, text])); continue
+                    pm.append((s, rc[bi], m["type"], [round(sg), dr, text])); pmi.append(mi); continue
                 text = (m.get("instruction") or "").rstrip().rstrip(".")
                 if not text: continue
                 dr = "r" if m["type"] in RIGHT else "l" if m["type"] in LEFT else "u" if m["type"] in (12, 13) else "s"
@@ -959,7 +960,7 @@ def guide_route_1(item):
                     if abs(net) < 25 and side < 12 and bend < 60:
                         if bend < 30: text = re.sub(r"^Turn (left|right)", "Go straight", text); dr = "s"
                         else: text = re.sub(r"^Turn (left|right)", r"Bear \1", text)
-                pm.append((s, rc[bi], m["type"], [round(sg), dr, text[0].lower() + text[1:]]))
+                pm.append((s, rc[bi], m["type"], [round(sg), dr, text[0].lower() + text[1:]])); pmi.append(mi)
             # A U-turn where the timetable line runs on (no turn-back of its own) is the matcher slipping
             # into a side street and back out (e.g. 635 at Chapel Close, Cherrybrook). Drop the U-turn and
             # the other turns of that detour: they sit at the same place along the line.
@@ -969,6 +970,21 @@ def guide_route_1(item):
                 spurs += 1
                 for j, (sj, rj, _, _) in enumerate(pm):
                     if abs(sj - su) <= 25 and abs(rj - ru) <= 250: drop.add(j)
+            # The detour starting at a roundabout (635 from John Road: out of the roundabout into Chapel Close,
+            # back round it and out onto Franklin Road): the roundabout is said for the road the bus really
+            # leaves it onto, the last one of the detour, and the turn measured to that road
+            for k, x in enumerate(pm):
+                if k in drop or x[2] != 26: continue
+                later = [j for j in sorted(drop) if j > k and 0 <= pm[j][0] - x[0] <= 60]
+                if not later or not any(pm[j][2] in (12, 13) for j in later): continue
+                last = pm[later[-1]]
+                mm = re.search(r"\bonto (.+)$", last[3][2])
+                if not mm or last[2] in (12, 13): continue
+                m0, ml = raw[pmi[k]], raw[pmi[later[-1]]]
+                net = roundabout_turn(rp, rc, min(m0["b"], len(rp) - 1), min(ml["e"], len(rp) - 1))
+                text, dr = roundabout_text(net, m0.get("roundabout_exit_count"), mm.group(1))
+                if rid in DUMP: print(f"SPURRBT {rid} {x[3][0]/1000:.2f} km: {x[3][2]} -> {text}")
+                x[3][1], x[3][2] = dr, text; SPURRBT[0] += 1
             kept = [x for j, x in enumerate(pm) if j not in drop]
             fk, rbts = fork_turns(rp, loose, rid in DUMP)
             # roundabout exits counted again from the roads that leave it (see fork_turns)

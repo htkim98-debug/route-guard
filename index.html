@@ -1625,6 +1625,19 @@ function guide(lat, lon, speed, acc){
     if (m.pre && !m.fin && m.s >= G.s - 40) { const q = lineAt(G.pts, G.cum, m.s); if (dist(lat, lon, q[0], q[1]) <= 30) return; }
     m.passed = true;
   });
+  // A turn the bus is already past in its own way: it came onto the route at the turn from the road the
+  // route turns into (625 to its start: along Argyle Street, onto a route that came up Church Street and
+  // turned right into Argyle Street, and told "turn right onto Argyle Street" while going straight on).
+  // Going the way the route goes after the turn, not the way it comes in: nothing is said there.
+  const hd = S.heading, moving = speed != null && isFinite(speed) && speed > 3;
+  if (hd != null && moving) G.man.forEach(m => {
+    if (m.passed || m.fin || m.s - G.s > 40 || m.s < 30) return;
+    const a = lineAt(G.pts, G.cum, m.s - 30), b = lineAt(G.pts, G.cum, m.s), c = lineAt(G.pts, G.cum, m.s + 30);
+    const into = bearing(a[0], a[1], b[0], b[1]), out = bearing(b[0], b[1], c[0], c[1]);
+    if (angDiff(into, out) >= 45 && angDiff(hd, into) > 70 && angDiff(hd, out) <= 40) {
+      m.passed = m.pre = m.fin = true; logEvent('guide', `Already past "${phrase(m)}" (joined the route at it): not said`);
+    }
+  });
   const i = G.man.findIndex(m => !m.passed);
   if (i < 0) { showTurn('↑', 'Follow the route'); return; }
   const m = G.man[i], next = G.man[i+1], d = m.s - G.s;
@@ -2026,9 +2039,10 @@ function startCharter(){
 /* Driving away from a charter's start the other way from the route: moving (over 10 km/h), heading and
    place both well round from the way the route leaves (more than 110 degrees), 25-400 m from the start,
    not yet along the route, on two fixes running. At most twice a trip. */
+const FLIPS_MAX = 4;        // new routes asked for at most, for a start the other way
 function wrongWayStart(lat, lon, speed){
   const r = S.route;
-  if ((S.flips || 0) >= 2 || speed == null || !isFinite(speed) || speed < 3 || S.heading == null) return false;
+  if ((S.flips || 0) >= FLIPS_MAX || speed == null || !isFinite(speed) || speed < 3 || S.heading == null) return false;
   const P = r.pts, c = routeCum(r), d0 = dist(lat, lon, P[0][0], P[0][1]);
   const along = S.lastOnRoute && S.lastOnRoute.r === r ? S.lastOnRoute.along : 0;
   if (d0 < 25 || d0 > 400 || along > 80) { S.flipSeen = 0; return false; }
@@ -2605,7 +2619,13 @@ function onFix(lat, lon, acc, speed, heading){
   chooseDirection(lat, lon);
   // A charter set off the other way from the start (planned standing, the bus facing the other way, or the
   // way the bus faced not known): a new route from here, the way the bus is going, without an alarm
-  if (S.route && S.route.charter && wrongWayStart(lat, lon, speed)) {
+  // Counted only when a new route is really asked for: one asked for just before is no answer (625 to its
+  // start at Parramatta: the bus set off east along Argyle Street, the first new route still went west, as
+  // the road map takes a bit of Argyle Street as one-way, and the second ask came 2 s later, too soon, and
+  // was the last; the bus drove the right way on, kept on a route 145 m away, and was told "turn right"
+  // at the end of it)
+  if (S.route && S.route.charter && wrongWayStart(lat, lon, speed)
+      && (!S.detourBusy || Date.now() - (S.detourAt || 0) > 60000) && Date.now() - (S.detourAt || 0) >= REPLAN_MS) {
     S.flips = (S.flips || 0) + 1; S.flipSeen = 0; S.overCount = 0;
     logEvent('detour', 'Set off the other way from the start: new route the way the bus is going');
     charterReroute(lat, lon, true);

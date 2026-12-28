@@ -668,6 +668,10 @@ $('btnBack').addEventListener('click', () => { resetHome(); setMsg(''); });
    somewhere else): with the bus well away from the chosen route, the app offers to guide it to where
    the route starts (bus roads, like a charter), then turns into the route guard there by itself. */
 const TO_START_M = 400;
+/* Bus bays into a busway that drivers use to reach a start on it (see goToStart). */
+const BUSWAY_WAYS_IN = [
+  {near: [-33.6914, 150.92351], r: 300, via: [-33.68893, 150.92169], name: 'Rouse Hill busway bay'},   // off Windsor Road after Commercial Road
+];
 const TWIN_AT = 150, END_AT = 300;              // this close to where another trip to the same place starts: that trip            // further than this from the route: offer the way to its start
 let tsPick = null;
 function routeHead(r){             // the way the route sets off, from its first 40 m or so
@@ -728,7 +732,17 @@ async function goToStart(){
   const t = tsPick; if (!t) return;
   $('tsGo').disabled = true; $('tsMsg').textContent = 'Finding a bus route to the start…'; unlockAudio();
   try {
-    const nr = await busRoute([{lat: t.h[0], lon: t.h[1], name: 'Here'}, startStop(t.bus, t.r)], t.h[2]);
+    const here = {lat: t.h[0], lon: t.h[1], name: 'Here'}, st = startStop(t.bus, t.r);
+    let nr = await busRoute([here, st], t.h[2]);
+    /* A start on a busway: the road map gives bus-only roads 10 km/h, so it never takes a bus bay straight
+       into the busway, as drivers do. Ask for the way through it too and keep it when it is no longer. */
+    for (const w of BUSWAY_WAYS_IN) {
+      if (dist(st.lat, st.lon, w.near[0], w.near[1]) > w.r || dist(here.lat, here.lon, w.near[0], w.near[1]) < w.r) continue;
+      try {
+        const v = await busRoute([here, {lat: w.via[0], lon: w.via[1], name: w.name, via: true, wayIn: true}, st], t.h[2]);
+        if (v.km <= nr.km + 0.05) nr = v;
+      } catch (e) {}
+    }
     if (tsPick !== t) return;                                  // driver went back while the route was found
     nr.dest = `the start of bus ${t.bus}`; nr.then = {bus: t.bus, cands: t.all, chosen: t.r};
     $('toStart').hidden = true; tsPick = null;
@@ -2067,7 +2081,7 @@ async function charterReroute(lat, lon, quiet){
   if (S.detourBusy || Date.now() - (S.detourAt || 0) < REPLAN_MS) return;
   S.detourBusy = true; S.detourAt = Date.now();
   const r = S.route, along = S.lastOnRoute && S.lastOnRoute.r === r ? S.lastOnRoute.along : 0;
-  const left = r.stops.slice(1).filter((st, k) => k === r.stops.length - 2 || st.s > along + 30);
+  const left = r.stops.slice(1).filter((st, k) => k === r.stops.length - 2 || st.s > along + 30 && !st.wayIn);   // a bus bay picked only because it was on the way: not once off it
   try {
     const nr = await busRoute([{lat, lon, name: 'Here'}].concat(left), S.heading);
     if (!S.on || S.finished || S.route !== r) return;

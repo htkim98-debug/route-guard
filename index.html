@@ -2894,7 +2894,9 @@ $('btnSim').addEventListener('click', () => { if (!normBus($('busIn').value) && 
 $('btnStop').addEventListener('click', stop);
 $('btnNext').addEventListener('click', () => { if (S.route && S.route.charter) { stop(); return; } const sim = !$('sim-tag').hidden; stop(); findRoute(sim ? 'sim' : 'drive'); });
 
-/* Simulation: starts at 30% along the route (a middle stop), detours 45 m sideways between 55% and 70%. */
+/* Simulation: starts at 30% along the route (a middle stop), and between 55% and 65% leaves it like a wrong turn:
+   out to 120 m to one side over 200 m or so, along, and back. (A gentle 45 m drift was taken as driving along a
+   wide road, so the simulation sounded no alarm.) */
 function runSim(route){
   const pts = route.pts, total = routeLen(pts), v = 10; let s = total * 0.3;
   const P = proj(pts[0][0]), k = Math.cos(rad(pts[0][0]));
@@ -2905,7 +2907,7 @@ function runSim(route){
     const t = (s - cum[i]) / (cum[i+1] - cum[i] || 1);
     const lat = pts[i][0] + t*(pts[i+1][0]-pts[i][0]), lon = pts[i][1] + t*(pts[i+1][1]-pts[i][1]);
     const f = s/total; let off = 0;
-    if (f > 0.55 && f < 0.7) off = 45 * Math.sin(Math.PI * (f-0.55)/0.15);
+    if (f > 0.55 && f < 0.65) off = 120 * Math.min(1, (f - 0.55) * total / 200, (0.65 - f) * total / 200);
     const [ax,ay] = P(pts[i][0],pts[i][1]), [bx,by] = P(pts[i+1][0],pts[i+1][1]);
     const L = Math.hypot(bx-ax, by-ay) || 1, nx = (by-ay)/L, ny = -(bx-ax)/L;
     onFix(lat + deg((ny*off)/R), lon + deg((nx*off)/(R*k)), 6, v, null);

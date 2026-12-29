@@ -438,6 +438,22 @@ function nearest(pts, lat, lon){
   }
   return best;
 }
+/* nearest point, but where the route passes twice (out along a busway and back after turning round, the
+   start of a loop) the pass going the bus's way: driving out past the end must not count as being there */
+function nearestAhead(pts, lat, lon, near){
+  const nb = nearest(pts, lat, lon);
+  if (S.heading == null || nb.d > near || angDiff(bearing(pts[nb.i][0], pts[nb.i][1], pts[nb.i+1][0], pts[nb.i+1][1]), S.heading) <= 90) return nb;
+  const P = proj(lat); const [px,py] = P(lat,lon); let best = null;
+  for (let i=0;i<pts.length-1;i++){
+    const [ax,ay] = P(pts[i][0],pts[i][1]), [bx,by] = P(pts[i+1][0],pts[i+1][1]);
+    const dx=bx-ax, dy=by-ay, L2=dx*dx+dy*dy; if (!L2) continue;
+    let t=((px-ax)*dx+(py-ay)*dy)/L2; t=Math.max(0,Math.min(1,t));
+    const d = Math.hypot(px-(ax+t*dx), py-(ay+t*dy));
+    if (d > near || (best && d >= best.d) || angDiff(bearing(pts[i][0],pts[i][1],pts[i+1][0],pts[i+1][1]), S.heading) > 90) continue;
+    best = {d, i, t};
+  }
+  return best || nb;
+}
 /* direction of travel of the route at the nearest point; considers segments within 30 m to handle loops/overlaps */
 function routeAligned(pts, lat, lon, heading, thr){
   const P = proj(lat); const [px,py] = P(lat,lon); let bestAng = 180;
@@ -668,9 +684,16 @@ $('btnBack').addEventListener('click', () => { resetHome(); setMsg(''); });
    somewhere else): with the bus well away from the chosen route, the app offers to guide it to where
    the route starts (bus roads, like a charter), then turns into the route guard there by itself. */
 const TO_START_M = 400;
-/* Bus bays into a busway that drivers use to reach a start on it (see goToStart). */
+/* Bus bays that drivers use to reach a start on a busway (see goToStart). head: the way the trip sets off.
+   more: kept when no longer than the map's own way by this many metres. uturnAt: kept in place of a
+   U-turn the map's own way makes near there. */
 const BUSWAY_WAYS_IN = [
-  {near: [-33.6914, 150.92351], r: 300, via: [-33.68893, 150.92169], name: 'Rouse Hill busway bay'},   // off Windsor Road after Commercial Road
+  // Rouse Hill station, trips setting off south-east (664): the bay off Windsor Road after Commercial Road, straight in
+  {near: [-33.6914, 150.92351], r: 300, head: 140, via: [-33.68893, 150.92169], more: 50, name: 'Rouse Hill busway bay'},
+  // Rouse Hill station, trips setting off north-west (601): on past the station and round the turning bay to
+  // the south, as drivers do; the map would U-turn onto the busway at White Hart Drive, or turn right from
+  // the busway into Rouse Hill Drive (not allowed)
+  {near: [-33.69171, 150.92377], r: 300, head: 320, via: [-33.69459, 150.92663], uturnAt: [-33.69338, 150.92487], name: 'Rouse Hill turning bay'},
 ];
 const TWIN_AT = 150, END_AT = 300;              // this close to where another trip to the same place starts: that trip            // further than this from the route: offer the way to its start
 let tsPick = null;
@@ -734,13 +757,20 @@ async function goToStart(){
   try {
     const here = {lat: t.h[0], lon: t.h[1], name: 'Here'}, st = startStop(t.bus, t.r);
     let nr = await busRoute([here, st], t.h[2]);
-    /* A start on a busway: the road map gives bus-only roads 10 km/h, so it never takes a bus bay straight
-       into the busway, as drivers do. Ask for the way through it too and keep it when it is no longer. */
+    /* A start on a busway: the road map gives bus-only roads 10 km/h, so it never takes the bus bays
+       drivers use (straight into the busway, or to turn round on it). Ask for the way through them too. */
+    const uturnNear = (r, at) => r.road.man.some(m => {
+      if (!(m.u || m.dir === 'uturn')) return false;
+      const c = routeCum(r); let i = 0; while (i < c.length - 1 && c[i + 1] < m.s) i++;
+      return dist(r.pts[i][0], r.pts[i][1], at[0], at[1]) < 100;
+    });
     for (const w of BUSWAY_WAYS_IN) {
       if (dist(st.lat, st.lon, w.near[0], w.near[1]) > w.r || dist(here.lat, here.lon, w.near[0], w.near[1]) < w.r) continue;
+      if (st.heading == null || angDiff(st.heading, w.head) > 60) continue;
+      if (w.uturnAt && !uturnNear(nr, w.uturnAt)) continue;
       try {
         const v = await busRoute([here, {lat: w.via[0], lon: w.via[1], name: w.name, via: true, wayIn: true}, st], t.h[2]);
-        if (v.km <= nr.km + 0.05) nr = v;
+        if (w.more != null ? v.km <= nr.km + w.more / 1000 : !v.road.man.some(m => m.u || m.dir === 'uturn')) { nr = v; break; }
       } catch (e) {}
     }
     if (tsPick !== t) return;                                  // driver went back while the route was found
@@ -2504,7 +2534,7 @@ function routeCum(r){ return r._cum || (r._cum = cumDist(r.pts)); }
 function atRouteEnd(lat, lon, margin){
   const list = S.route ? [S.route] : S.cands; let any = false;
   for (const r of list) {
-    const nb = nearest(r.pts, lat, lon);
+    const nb = nearestAhead(r.pts, lat, lon, settings.thr * 1.5);
     if (nb.d > settings.thr * 1.5) continue;              // not on this variant
     const c = routeCum(r), along = c[nb.i] + nb.t * (c[nb.i+1] - c[nb.i]);
     if (along < c[c.length-1] - margin) return false;      // still mid-way on a variant we are following

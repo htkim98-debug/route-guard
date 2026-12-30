@@ -21,8 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 17.6              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
-                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions
+CACHE_V = 17.7              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions; 17.7: first exit where the road carries on through said "go straight"
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -216,7 +216,8 @@ def merge_tangles(man, pts):
         i = j + 1
     return out
 MERGED = [0]
-SPURRBT = [0]   # roundabouts said for the road after a side-street detour of the matcher
+SPURRBT = [0]
+RBTSAME = [0]   # roundabouts said for the road after a side-street detour of the matcher
 
 NAMELESS_RE = re.compile(r"^(turn|bear|keep) (left|right)$")
 
@@ -477,7 +478,9 @@ def roundabout_text(net, exit_n, name="", same=False):
     onto = f" onto {name}" if name and not (same and (a <= 40 or a >= 140)) else ""
     # the first exit leaning left is a left turn, the third or later leaning right a right turn (same as
     # the app: 652X from Shepherds Drive onto New Line Road, first exit 37 degrees left, said "go straight")
-    lean = (exit_n == 1 and net < -LEAN) or (exit_n is not None and exit_n >= 3 and net > LEAN)
+    # ... but not where the road the bus came in on carries on through (660 on Gooden Drive, Baulkham Hills:
+    # no road to the left, Gooden Drive the first exit bending 20 degrees left, said "turn left")
+    lean = not same and ((exit_n == 1 and net < -LEAN) or (exit_n is not None and exit_n >= 3 and net > LEAN))
     if a <= 40 and not lean: return f"at the roundabout, go straight ahead{ex}{onto}", "s"
     if a < 140: return f"at the roundabout, turn {'right' if net > 0 else 'left'}{ex}{onto}", "r" if net > 0 else "l"
     return f"at the roundabout, go all the way around{ex}{onto}", "u"
@@ -628,7 +631,9 @@ def fork_turns(rp, loose=False, debug=False):
             bi = rpi(min(edges[j].get("end_shape_index", 0), len(tp) - 1))
             # the turn from the road before the roundabout to the road after it, by the roads' own headings
             ein, eout = (edges[k - 1].get("end_heading") if k > 0 else None), edges[j + 1].get("begin_heading")
-            rbts.append((bi, n + 1, turn(ein, eout) if ein is not None and eout is not None else None))
+            nin = {x.lower() for x in (edges[k - 1].get("names") or [])} if k > 0 else set()
+            nout = {x.lower() for x in (edges[j + 1].get("names") or [])}
+            rbts.append((bi, n + 1, turn(ein, eout) if ein is not None and eout is not None else None, bool(nin & nout)))
             if debug: print("RBT " + json.dumps({"at": [round(q[0], 5), round(q[1], 5)], "exit": n + 1, "nodes": seen}), flush=True)
         k = j + 1
     out = []
@@ -994,9 +999,9 @@ def guide_route_1(item):
                 if not mm or mm.group(1) not in ORDINAL: continue
                 bi0 = next((m["e"] for m in raw if m["type"] == 26 and rc[min(m["b"], len(rp) - 1)] == x[1]), None)
                 if bi0 is None: continue
-                near = [(dist(rp[min(bi, len(rp) - 1)], rp[min(bi0, len(rp) - 1)]), n, en) for bi, n, en in rbts]   # where, not how far along (a path going round twice)
+                near = [(dist(rp[min(bi, len(rp) - 1)], rp[min(bi0, len(rp) - 1)]), n, en, on) for bi, n, en, on in rbts]   # where, not how far along (a path going round twice)
                 if not near: continue
-                dd, n, en = min(near, key=lambda z: z[0])
+                dd, n, en, on = min(near, key=lambda z: z[0])
                 if dd > 30 or not 0 < n <= len(ORDINAL): continue
                 if ORDINAL[n - 1] != mm.group(1):
                     if rid in DUMP: print(f"RBTFIX {rid} {x[3][0]/1000:.2f} km {mm.group(1)} -> {ORDINAL[n - 1]}: {x[3][2]}")
@@ -1007,6 +1012,14 @@ def guide_route_1(item):
                 # where that doesn't fit either, the exit alone is said.
                 # "go all the way around, second exit" where the turn is short of a U-turn (635 back out of
                 # Hilliard Drive onto Gough Drive: the bus turns right, second exit): said as the turn it is
+                # the first exit said as a left turn where the road the bus is on carries on through it, bending
+                # a little (660 on Gooden Drive, no road to the left): said "go straight ahead"
+                if on and n == 1 and x[3][1] == "l" and en is not None and abs(en) <= 40 and \
+                        abs(roundabout_turn(rp, rc, next(m["b"] for m in raw if m["type"] == 26 and rc[min(m["b"], len(rp) - 1)] == x[1]), bi0)) <= 40:
+                    old = x[3][2]
+                    x[3][1], x[3][2] = "s", re.sub(r"^at the roundabout, turn left, first exit( onto [^,]+)?", "at the roundabout, go straight ahead, first exit", old)
+                    RBTSAME[0] += 1
+                    print(f"RBTSAME {rid} {x[3][0]/1000:.2f} km {old} -> {x[3][2]} (road headings {en})")
                 if x[3][1] == "u" and n == 2 and en is not None and abs(en) < 170:
                     nm, _ = roundabout_exit_name(raw, next(i for i, m in enumerate(raw) if m["type"] == 26 and rc[min(m["b"], len(rp) - 1)] == x[1]))
                     side = "right" if en > 0 else "left"

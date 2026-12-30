@@ -1299,7 +1299,9 @@ function roundaboutText(net, exitN, name, same){
   // clockwise, the straight-on road is mostly the second exit): 652X from Shepherds Drive, Cherrybrook,
   // first exit onto New Line Road 37 degrees to the left was said "go straight ahead", with County Drive
   // straight on at the second exit and the road arrows showing left for New Line Road
-  if (a <= 40 && !(exitN === 1 && net < -LEAN) && !(exitN >= 3 && net > LEAN))
+  // ... but not where the road the bus came in on carries on through (660 on Gooden Drive: no road to the
+  // left, Gooden Drive the first exit bending 20 degrees left)
+  if (a <= 40 && (same || !(exitN === 1 && net < -LEAN) && !(exitN >= 3 && net > LEAN)))
     return {text: `at the roundabout, go straight ahead${ex}${onto}`, dir: 'straight'};
   if (a <= 40) return {text: `at the roundabout, turn ${net > 0 ? 'right' : 'left'}${ex}${onto}`, dir: net > 0 ? 'right' : 'left'};
   if (a < 140) return {text: `at the roundabout, turn ${net > 0 ? 'right' : 'left'}${ex}${onto}`, dir: net > 0 ? 'right' : 'left'};

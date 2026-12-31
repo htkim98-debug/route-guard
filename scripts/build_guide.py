@@ -491,7 +491,8 @@ def rbt_fits(dr, n):
 def rbt_arms(rp, rc, b, e):
     """The way the bus goes through a roundabout, from the roads that meet it (the road map's own edges
     around it): the road in, the road out and the others, each by its heading 25 m out from the middle.
-    Returns ("s"/"l"/"r", turn, [other roads' turns]) or None where the roads can't be told apart."""
+    Returns ("s"/"l"/"r", turn, [other roads' turns], middle) or None where the roads can't be told apart
+    or the turn is neither plainly straight on nor plainly a turn."""
     def at(t): return rp[min(range(len(rc)), key=lambda k: abs(rc[k] - t))]
     mid = rp[(b + e) // 2] if e > b else rp[b]
     try:
@@ -526,9 +527,11 @@ def rbt_arms(rp, rc, b, e):
     hin = (ain + 180) % 360
     net = round(turn(hin, aout))
     others = [round(turn(hin, a)) for a in arms if a not in (ain, aout)]
+    # only where the roads leave no doubt: straight on within 30 degrees with no road straighter, a turn
+    # from 60 degrees; in between, the turn as measured on the route stays
     straighter = any(abs(t) + 15 <= abs(net) for t in others)
-    if abs(net) <= 45 and not straighter: return "s", net, others
-    if 20 <= abs(net) < 140 and (abs(net) > 45 or straighter): return ("r" if net > 0 else "l"), net, others
+    if abs(net) <= 30 and not straighter: return "s", net, others, c
+    if 60 <= abs(net) < 140: return ("r" if net > 0 else "l"), net, others, c
     return None
 
 def roundabout_exit_name(raw, k):
@@ -1064,7 +1067,7 @@ def guide_route_1(item):
                         old = x[3][2]
                         x[3][2], x[3][1] = roundabout_text({"s": 0, "l": -60, "r": 60}[ad[0]], n, nm, same)
                         RBTARMS[0] += 1
-                        print(f"RBTARMS {rid} {x[3][0]/1000:.2f} km {old} -> {x[3][2]} (roads {ad[1]}, others {ad[2]})")
+                        print(f"RBTARMS {rid} {x[3][0]/1000:.2f} km {old} -> {x[3][2]} (roads {ad[1]}, others {ad[2]}) ({ad[3][0]:.5f},{ad[3][1]:.5f})")
                 if x[3][1] == "u" and n == 2 and en is not None and abs(en) < 170:
                     nm, _ = roundabout_exit_name(raw, next(i for i, m in enumerate(raw) if m["type"] == 26 and rc[min(m["b"], len(rp) - 1)] == x[1]))
                     side = "right" if en > 0 else "left"

@@ -1404,7 +1404,8 @@ function roadManeuvers(legs, drawn){
     if (m.type === 26) {                                 // roundabout: say which way the bus leaves it
       const net = roundaboutTurn(pts, cum, b, Math.min(m.e, pts.length-1));
       const xn = roundaboutExitName(raw, mi), r = roundaboutText(net, m.roundabout_exit_count, xn.name, xn.same);
-      man.push({s: sAt, type: 'road', kind: 'roundabout', dir: r.dir, text: r.text, at: pts[b]});
+      man.push({s: sAt, type: 'road', kind: 'roundabout', dir: r.dir, text: r.text, at: pts[b],
+        rb: {b, e: Math.min(m.e, pts.length-1), n: m.roundabout_exit_count, name: xn.name, same: xn.same}});
       continue;
     }
     let text = oneName((m.instruction || '').replace(/\.\s*$/, ''));
@@ -1441,6 +1442,62 @@ function roadManeuvers(legs, drawn){
   }
   man.forEach(x => { delete x.u; delete x.at; });
   return {pts, cum, man};
+}
+/* Straight on or a turn through a roundabout, from the roads that meet it (the road map's own roads
+   around it): the route line can bend so gently through a roundabout that its turn is measured too
+   small (637 at Dural, Old Northern Road on to the north, 70 degrees left), and a first exit bending a
+   little is still straight on where no road goes straighter (660 on Gooden Drive). Only where the
+   roads leave no doubt: within 30 degrees with no road straighter, or 60 degrees and more. Same as
+   the build (rbt_arms). For the first exit and the third or later; without an answer, as measured. */
+const LOCATE_URL = 'https://valhalla1.openstreetmap.de/locate';
+async function roundaboutArms(pts, cum, b, e){
+  const mid = pts[e > b ? Math.floor((b + e) / 2) : b];
+  const req = {locations: [{lat: mid[0], lon: mid[1], radius: 70}], costing: 'bus', verbose: true};
+  const res = await mapGet(LOCATE_URL + '?json=' + encodeURIComponent(JSON.stringify(req)), 8000);
+  if (!res.ok) return null;
+  const j = await res.json(), E = (j && j[0] && j[0].edges) || [];
+  const ring = [];
+  E.forEach(x => { if (x.edge && x.edge.round_about && x.edge_info) ring.push(...decodePoly6(x.edge_info.shape)); });
+  if (ring.length < 3) return null;
+  const c = [ring.reduce((a, p) => a + p[0], 0) / ring.length, ring.reduce((a, p) => a + p[1], 0) / ring.length];
+  const D = p => dist(c[0], c[1], p[0], p[1]), rr = ring.reduce((a, p) => a + D(p), 0) / ring.length;
+  if (rr > 60) return null;
+  const tn = (h1, h2) => ((h2 - h1 + 540) % 360) - 180, arms = [];
+  for (const x of E) {
+    const ed = x.edge || {}, cl = ed.classification || {};
+    if (ed.round_about || !x.edge_info || !['road', 'ramp', 'turn_channel', 'bus', 'busway'].includes(cl.use) || cl.classification === 'service_other') continue;
+    let sh = decodePoly6(x.edge_info.shape);
+    if (sh.length < 2) continue;
+    if (D(sh[sh.length-1]) < D(sh[0])) sh = sh.slice().reverse();
+    if (D(sh[0]) > rr + 12) continue;
+    const far = sh.find(p => dist(sh[0][0], sh[0][1], p[0], p[1]) >= 25) || sh[sh.length-1];
+    if (D(far) < rr + 5) continue;
+    const h = bearing(c[0], c[1], far[0], far[1]);
+    if (arms.every(a => Math.abs(tn(h, a)) > 30)) arms.push(h);   // a road's two halves around its island: one road
+  }
+  if (arms.length < 2) return null;
+  const pin = lineAt(pts, cum, cum[b] - 30), pout = lineAt(pts, cum, cum[e] + 30);
+  const hp = p => bearing(c[0], c[1], p[0], p[1]), close = h => (a, k) => Math.abs(tn(a, h)) < Math.abs(tn(k, h)) ? a : k;
+  const ain = arms.reduce((k, a) => close(hp(pin))(a, k)), aout = arms.reduce((k, a) => close(hp(pout))(a, k));
+  if (ain === aout || Math.abs(tn(ain, hp(pin))) > 35 || Math.abs(tn(aout, hp(pout))) > 35) return null;
+  const hin = (ain + 180) % 360, net = Math.round(tn(hin, aout));
+  const others = arms.filter(a => a !== ain && a !== aout).map(a => tn(hin, a));
+  if (Math.abs(net) <= 30 && !others.some(t => Math.abs(t) + 15 <= Math.abs(net))) return 'straight';
+  if (Math.abs(net) >= 60 && Math.abs(net) < 140) return net > 0 ? 'right' : 'left';
+  return null;
+}
+async function fixRoundabouts(R){
+  const todo = R.man.filter(x => x.rb && (x.rb.n === 1 || x.rb.n >= 3) && x.dir !== 'uturn').slice(0, 40);
+  await Promise.all(todo.map(async x => {
+    try {
+      const d = await roundaboutArms(R.pts, R.cum, x.rb.b, x.rb.e);
+      if (!d || d === x.dir) return;
+      const r = roundaboutText({straight: 0, left: -60, right: 60}[d], x.rb.n, x.rb.name, x.rb.same);
+      x.text = r.text; x.dir = r.dir;
+    } catch (e) {}
+  }));
+  R.man.forEach(x => { delete x.rb; });
+  return R;
 }
 /* Add "turn around and come back" at each turn-around of the route, unless the road map has a turn
    there already (a roundabout gone all the way around, a U-turn). Turns inside the part driven twice
@@ -1526,7 +1583,7 @@ async function matchPiece(pts, fill, loose){
     const j = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(j.error ? `${res.status} ${j.error}` : 'HTTP ' + res.status);
     if (!j.trip || !j.trip.legs || !j.trip.legs.length) throw new Error('empty answer');
-    const R = roadManeuvers(j.trip.legs, pts);
+    const R = await fixRoundabouts(roadManeuvers(j.trip.legs, pts));
     const want = cumDist(pts).pop(), got = R.cum[R.cum.length-1];
     if (Math.abs(got - want) > Math.max(300, want * 0.1)) throw new Error(`poor match (${Math.round(got)} m vs ${Math.round(want)} m)`);
     if (loose) {                 // let through where the map says no: only where it stays on the timetable line
@@ -1937,7 +1994,7 @@ async function busRoute(stops, heading){
       if (e.name === 'AbortError' || !locations.some((l, i) => i > 0 && l.heading != null)) throw e;
       j = await ask(locations.map((l, i) => { if (i === 0) return l; const c = Object.assign({}, l); delete c.heading; delete c.heading_tolerance; return c; }));
     }
-    const legs = j.trip.legs, R = roadManeuvers(legs);
+    const legs = j.trip.legs, R = await fixRoundabouts(roadManeuvers(legs));
     let off = 0; const stopS = [0];                          // distance along the route of each stop
     legs.forEach(leg => { off += decodePoly6(leg.shape).length; stopS.push(R.cum[Math.min(off - 1, R.cum.length - 1)]); });
     if (legs.length === stops.length - 1) for (let k = 1; k < stops.length - 1; k++) if (!stops[k].via) R.man.push({s: stopS[k], type: 'road', dir: 'straight', text: `arrive at ${stops[k].name.split(',')[0]}`});

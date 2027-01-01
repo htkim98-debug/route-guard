@@ -21,8 +21,8 @@ ROAD_TYPES = {8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 23, 24, 26}
 RIGHT = {9, 10, 11, 18, 20, 23}
 LEFT = {14, 15, 16, 19, 21, 24}
 ORDINAL = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]
-CACHE_V = 17.9              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
-                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions; 17.9: straight on or a turn at roundabouts from the roads that meet them
+CACHE_V = 18.0              # 2: map-matching detours into side streets removed; 3: loops placed in order, roundabout angles;
+                           # 4: "turn around" where the route goes to the end of a road and back; 5: slight bends said as "go straight"; 6: tangles of turns said as one; 8: long gaps in country timetables filled in where needed; 9: "turn" where the route carries on the same way said as "go straight" or "bear"; 10: the road a roundabout is left onto; 11: bus-only roads, pieces cut smaller where the map can't follow; 12: kept within 40 m of the line there; 13: forks left out of the directions; 17.9: straight on or a turn at roundabouts from the roads that meet them; 18.0: lights where the route turns said as a turn, a lane beside the road and back left out
 
 # ---------- geometry ----------
 def decode(s, p=1e5):
@@ -242,6 +242,10 @@ def bay_back(out, line, s):
         if abs(turn(bearing(line.at(s1 - 60), line.at(s1 - 20)), bearing(line.at(s + 20), line.at(s + 60)))) >= 30: break
         out.pop(); SAMEROAD[0] += 1
 
+def bay_drop(out, line, s):
+    """How many entries bay_back would leave (without changing out)."""
+    o = list(out); bay_back(o, line, s); SAMEROAD[0] -= len(out) - len(o); return len(o)
+
 def same_road(man, line, start=None):
     """"Turn left onto Old Northern Road" while the bus is already on Old Northern Road (3576 at Glenorie:
     the matcher ran along a service lane beside the road, named the same, and back out): where the route
@@ -271,6 +275,13 @@ def same_road(man, line, start=None):
             if abs(net) < 30 and side < 40:
                 SAMEROAD[0] += 1; bay_back(out, line, s); continue
             text = f"{mm.group(1)} {mm.group(2)} to stay on {mm.group(3)}"; SAMEROAD[1] += 1
+        elif ms and not cur and before and road_key(ms.group(2)) & before and out and NAMELESS_RE.match(out[-1][2]) \
+                and s - out[-1][0] <= 400 and len(out) != bay_drop(out, line, s):
+            # a nameless turn off the road and "go straight onto" it again, the route going on the same way over
+            # both (603 into Castle Hill: the matcher ran along a short lane beside Old Northern Road, "turn
+            # left", "go straight onto Old Northern Road", said "turn left onto Old Northern Road"): neither
+            print(f"LANEBACK {s/1000:.2f} km {out[-1][2]} + {text} ({line.at(s)[0]:.5f},{line.at(s)[1]:.5f})")
+            bay_back(out, line, s); cur = before; SAMEROAD[0] += 1; continue
         elif ms and cur and road_key(ms.group(2)) & cur:          # never of use, whichever way the road curves
             # and a bare "go straight" just before it, along the same road, goes with it
             if out and out[-1][2] == "go straight" and s - out[-1][0] <= 400: out.pop()
@@ -758,6 +769,16 @@ def fork_turns(rp, loose=False, debug=False):
 
 ROAD_RANK = {"motorway": 0, "trunk": 1, "primary": 2, "secondary": 3, "tertiary": 4, "unclassified": 5, "residential": 6}
 SIGNALS = []               # "go straight" said at traffic lights (for the log)
+LIGHTTURNS = []            # lights where the road pieces meet straight but the route turns (for the log)
+
+def rp_turn(rp, i, L=40):
+    """The route line's turn at rp[i], from L metres before to L metres after."""
+    a, d = i, 0.0
+    while a > 0 and d < L: d += dist(rp[a - 1], rp[a]); a -= 1
+    b, d = i, 0.0
+    while b < len(rp) - 1 and d < L: d += dist(rp[b], rp[b + 1]); b += 1
+    if a == i or b == i: return 0
+    return turn(bearing(rp[a], rp[i]), bearing(rp[i], rp[b]))
 
 def light_straights(edges, tp, rp, rpi, debug=False, near=0.05, wide=0.06):
     """Traffic lights where the bus goes straight across a road: said like a roundabout's "go straight"
@@ -812,6 +833,16 @@ def light_straights(edges, tp, rp, rpi, debug=False, near=0.05, wide=0.06):
         else: continue
         q = tp[min(e.get("end_shape_index", 0), len(tp) - 1)]
         bi = rpi(min(e.get("end_shape_index", 0), len(tp) - 1))
+        # the road pieces can meet straight where the route itself turns at the lights (603 off the North
+        # West Transitway onto Merriville Road, Kellyville: a right turn, said "go straight onto Merriville
+        # Road"): measured on the route line, a real turn is said as a turn, a bend in between not at all
+        rt = rp_turn(rp, bi)
+        if abs(rt) >= 35:
+            if abs(rt) < 60 or not after or abs(rt) >= 150: continue
+            text, dr_ = f"at the lights, turn {'right' if rt > 0 else 'left'} onto {after[0]}", ("r" if rt > 0 else "l")
+            LIGHTTURNS.append(f"{rp[bi][0]:.5f},{rp[bi][1]:.5f} {text} ({round(rt)} deg on the route, {round(d)} on the road map)")
+            if debug: print("LIGHTTURN " + LIGHTTURNS[-1], flush=True)
+            out.append((bi, dr_, text, round(rt), None, None, LIGHTTURNS[-1])); continue
         # the next set of lights just along the same road (a city grid, a road crossed in halves far
         # apart): said once
         if out and out[-1][2] == text and dist(rp[out[-1][0]], rp[bi]) < 250: continue
@@ -907,7 +938,7 @@ def guide_route_1(item):
     """Turn list for one route shape: [[s, dir, text], ...] along the timetable line, plus problems."""
     rid, poly = item
     t0 = time.time()
-    RENAMED_FORKS.clear(); SIGNALS.clear(); FLIPS.clear(); LANE_EXITS.clear(); KEEPDROPS.clear(); STRAIGHTKEEPS.clear()
+    RENAMED_FORKS.clear(); SIGNALS.clear(); LIGHTTURNS.clear(); FLIPS.clear(); LANE_EXITS.clear(); KEEPDROPS.clear(); STRAIGHTKEEPS.clear()
     pts = decode(poly)
     cum = cum_dist(pts); total = cum[-1]
     cuts = split_route(pts, cum)
@@ -1088,11 +1119,11 @@ def guide_route_1(item):
                     if sg < 15 or sg > total - 15: continue
                     # the road map's own "continue onto ..." there says the same, without the lights
                     same = [x for x in kept if abs(x[0] - fs) < 40 and x[3][1] == "s" and re.match(r"^(continue|go straight)( onto .+)?$", x[3][2])]
-                    if same: same[0][3][2] = text
+                    if same: same[0][3][2], same[0][3][1] = text, dr
                     elif any(abs(x[0] - fs) < 40 for x in kept): continue
                     else: kept.append((fs, rc[bi], 24, [round(sg), dr, text]))
                     SIGNALS.append(lname)
-                    if rid in DUMP: print(f"LIGHTSAID {rid} {sg/1000:.2f} km {text}" + (" (for the road map's own)" if same else ""))
+                    if rid in DUMP or dr != "s": print(f"LIGHTSAID {rid} {sg/1000:.2f} km {text}" + (" (for the road map's own)" if same else "") + (f" [{lname}]" if dr != "s" else ""))
                     continue
                 if lname:
                     # the turn into the lane was said "onto <the main road>": say it "towards" it, since the

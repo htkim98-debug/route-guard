@@ -1401,7 +1401,7 @@ def cross_route(keep, polys, where, min_others=2):
                 if d > 20 or (k2 in best and best[k2][0] <= d): continue
                 best[k2] = (d, s2)
             votes = collections.defaultdict(set)           # what is said -> other buses saying it
-            own = None
+            members = {}                                   # what is said -> [(route, where along, the turn)]
             for k2, (d, s2) in best.items():
                 t2 = L[k2][1][-1]
                 if s2 < 150 or s2 > t2 - 150: continue
@@ -1414,6 +1414,7 @@ def cross_route(keep, polys, where, min_others=2):
                 said = min(near, key=lambda x: abs(x[0] - s2)) if near else None
                 if said and said[2] == "turn around and come back": continue
                 for b in bus_of[k2] - bus_of[k]: votes[norm(said)].add(b)
+                members.setdefault(norm(said), []).append((k2, s2, said))
             if not votes: continue
             mine = norm(m)
             others = {v for v, bs in votes.items()}
@@ -1438,8 +1439,118 @@ def cross_route(keep, polys, where, min_others=2):
                 m[1], m[2] = v
                 changes.append(f"{where_}: \"{mine[1]}\" -> \"{v[1]}\" (as on {', '.join(names)})")
             else:
-                DIFFER.append(f"{where_}: \"{mine[1] if mine else ''}\" but \"{v[1] if v else '(nothing)'}\" on {', '.join(names)}")
+                # which is right, from the route line and the road map there (see settle); where that leaves
+                # no doubt, every bus through here is given it, otherwise listed to be checked
+                win, why = settle(k, s, mine, v, at, heads)
+                if win is None:
+                    DIFFER.append(f"{where_}: \"{mine[1] if mine else ''}\" but \"{v[1] if v else '(nothing)'}\" on {', '.join(names)} ({why})")
+                    continue
+                group = [(k, s, m)] + [(k2, s2, x) for k2, s2, x in members.get(v, [])]
+                for k2, s2, x in group:
+                    if win == "mine" and k2 != k:
+                        if x is not None: x[1], x[2] = mine
+                        else: keep[k2]["man"].append([round(s2), mine[0], mine[1]]); keep[k2]["man"].sort(key=lambda z: z[0])
+                    elif win == "v" and k2 == k:
+                        if v is None: keep[k]["man"].remove(m)
+                        else: m[1], m[2] = v
+                said_ = mine[1] if win == "mine" else (v[1] if v else "(nothing)")
+                changes.append(f"{where_}: settled \"{said_}\" over \"{(v[1] if v else '(nothing)') if win == 'mine' else mine[1]}\" on {', '.join(names)} ({why})")
     return changes
+
+def settle(k, s, mine, v, at, heads):
+    """Of two things said at the same place on the same road the same way, the one the route line and the
+    road map agree with: which way the line turns there (straight within 20 degrees, a turn from 45), at a
+    roundabout the exit it leaves by, counted on the roads that meet it, and the name of the road it is on
+    just after. Returns ("mine" or "v" or None, why)."""
+    cands = {"mine": mine, "v": v}
+    hin, hout = heads(k, s)
+    t1 = turn(hin, hout)
+    t2 = turn(bearing(at(k, s - 40), at(k, s - 10)), bearing(at(k, s + 10), at(k, s + 40)))
+    tt = t1 if abs(t1) < abs(t2) else t2                   # the curve near the corner can add to it
+    side = lambda t: (re.search(r"\b(left|right|straight|all the way around|U-turn)\b", t) or [None, None])[1]
+    why = [f"line turns {round(tt)}"]
+    ok = {}
+    rb = None
+    if any(c and c[1].startswith("at the roundabout") for c in cands.values()):
+        rb = rbt_exit(k, s, at)
+        if rb: why.append(f"roundabout {rb[0]} exit {rb[1]}")
+    for key, c in cands.items():
+        if c is None: ok[key] = None if rb else abs(tt) < 20; continue      # nothing said at a roundabout: not settled
+        sd = side(c[1])
+        if c[1].startswith("keep ") or abs(tt) >= 140: ok[key] = None; continue     # a fork, a U-turn: not by the line
+        if c[1].startswith("at the roundabout"):
+            if not rb or rb[0] is None: ok[key] = None; continue
+            ex = re.search(r"\b(\w+) exit\b", c[1]); ex = ORDINAL.index(ex.group(1)) + 1 if ex and ex.group(1) in ORDINAL else None
+            want = {"s": "straight", "l": "left", "r": "right"}.get(rb[0])
+            ok[key] = (ex == rb[1]) and (want is None or sd == want or sd is None)
+            continue
+        if sd in ("left", "right"):
+            ok[key] = None if 20 <= abs(tt) < 45 else (abs(tt) >= 45 and (tt > 0) == (sd == "right"))
+        elif sd in ("straight", None): ok[key] = None if 20 <= abs(tt) < 45 else abs(tt) < 20
+        else: ok[key] = None
+    # both fit the way the line goes: the road's name just after, from the road map
+    if ok.get("mine") and ok.get("v") and mine and v:
+        nm = road_after(at(k, s + 50))
+        why.append(f"road after: {'/'.join(nm) or '?'}")
+        rd = lambda t: (re.search(r"\b(?:onto|towards|to stay on|on) (.+?)\.?$", t) or [None, None])[1]
+        for key, c in cands.items():
+            r = rd(c[1]); ok[key] = bool(r and nm and road_key(r) & {x.lower() for x in nm})
+    good = [key for key, val in ok.items() if val]
+    if len(good) == 1 and all(val is False for key, val in ok.items() if key != good[0]): return good[0], "; ".join(why)
+    return None, "; ".join(why)
+
+def rbt_exit(k, s, at):
+    """At a roundabout: which way out ("s"/"l"/"r" or None) and the exit number, counting the roads that
+    meet it clockwise from the road in. None where the roads can't be told apart."""
+    mid = at(k, s + 10)
+    try:
+        j = ACTOR.locate(json.dumps({"locations": [{"lat": mid[0], "lon": mid[1], "radius": 70}], "costing": "bus", "verbose": True}))
+        j = json.loads(j) if isinstance(j, str) else j
+    except Exception:                                          # noqa: BLE001
+        return None
+    E = (j[0].get("edges") or []) if j else []
+    ring = [p for x in E if (x.get("edge") or {}).get("round_about") for p in decode(x["edge_info"]["shape"], 1e6)]
+    if len(ring) < 3: return None
+    c = (sum(p[0] for p in ring) / len(ring), sum(p[1] for p in ring) / len(ring))
+    R = sum(dist(c, p) for p in ring) / len(ring)
+    if R > 60: return None
+    arms = []
+    for x in E:
+        ed = x.get("edge") or {}; cl = ed.get("classification") or {}
+        if ed.get("round_about") or cl.get("use") not in ("road", "ramp", "turn_channel", "bus", "busway", "service_road"): continue
+        sh = decode(x["edge_info"]["shape"], 1e6)
+        if len(sh) < 2: continue
+        if dist(c, sh[-1]) < dist(c, sh[0]): sh = sh[::-1]
+        if dist(c, sh[0]) > R + 12: continue
+        far = next((p for p in sh if dist(sh[0], p) >= 25), sh[-1])
+        if dist(c, far) < R + 5: continue
+        h = bearing(c, far)
+        if all(abs(turn(h, a)) > 30 for a in arms): arms.append(h)
+    if len(arms) < 2: return None
+    # the route 40 m either side of the roundabout
+    pin = next((at(k, s - o) for o in (30, 40, 50, 60) if dist(c, at(k, s - o)) > R + 15), at(k, s - 60))
+    pout = next((at(k, s + o) for o in range(30, 130, 10) if dist(c, at(k, s + o)) > R + 15), at(k, s + 120))
+    ain = min(arms, key=lambda a: abs(turn(a, bearing(c, pin))))
+    aout = min(arms, key=lambda a: abs(turn(a, bearing(c, pout))))
+    if ain == aout or abs(turn(ain, bearing(c, pin))) > 30 or abs(turn(aout, bearing(c, pout))) > 30: return None
+    order = sorted((a for a in arms if a != ain), key=lambda a: (a - ain) % 360)   # clockwise, driving on the left
+    n = order.index(aout) + 1
+    net = turn((ain + 180) % 360, aout)
+    d = "s" if abs(net) <= 30 else ("r" if net > 0 else "l") if 60 <= abs(net) < 140 else None
+    return d, n
+
+def road_after(p):
+    """The names of the road at p, from the road map (the nearest road)."""
+    try:
+        j = ACTOR.locate(json.dumps({"locations": [{"lat": p[0], "lon": p[1], "radius": 15}], "costing": "bus", "verbose": True}))
+        j = json.loads(j) if isinstance(j, str) else j
+    except Exception:                                          # noqa: BLE001
+        return []
+    E = (j[0].get("edges") or []) if j else []
+    E = [x for x in E if (x.get("edge_info") or {}).get("names")]
+    if not E: return []
+    x = min(E, key=lambda x: x.get("distance", 99))
+    return x["edge_info"]["names"]
 DIFFER = []               # the same road the same way, said differently, not made the same (for the log)
 
 def same_turn(a, b, loose=False):
@@ -1534,6 +1645,7 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     # the same road the same way, the same guidance on every bus (after the cache is saved: worked out
     # afresh each build from all the routes, so a route matched again doesn't keep an old choice)
     keep = json.loads(json.dumps(keep))
+    init_worker(cfg)                                       # the road map, here too (to settle differences)
     xr = cross_route(keep, polys, where)
     print(f"turns made the same as on the other buses along the same road: {len(xr)}")
     for x in xr[:3000]: print(f"  SAMEWAY {x}")

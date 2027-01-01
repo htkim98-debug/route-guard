@@ -751,28 +751,34 @@ async function pickDir(bus, all, r){
   $('tsMsg').textContent = ''; $('toStart').hidden = false;
   $('toStart').scrollIntoView({block: 'center', behavior: 'smooth'});
 }
+/* A start on a busway: the road map gives bus-only roads 10 km/h, so it never takes the bus bays
+   drivers use (straight into the busway, or to turn round on it). Ask for the way through them too.
+   Also for a new route found on the way (603 from Pennant Hills: off the route early on, the new
+   route went on down Windsor Road without the bay, and turning into it was "off route"). */
+async function viaBusBay(here, st, nr, heading){
+  const uturnNear = (r, at) => r.road.man.some(m => {
+    if (!(m.u || m.dir === 'uturn')) return false;
+    const c = routeCum(r); let i = 0; while (i < c.length - 1 && c[i + 1] < m.s) i++;
+    return dist(r.pts[i][0], r.pts[i][1], at[0], at[1]) < 100;
+  });
+  for (const w of BUSWAY_WAYS_IN) {
+    if (dist(st.lat, st.lon, w.near[0], w.near[1]) > w.r || dist(here.lat, here.lon, w.near[0], w.near[1]) < w.r) continue;
+    if (st.heading == null || angDiff(st.heading, w.head) > 60) continue;
+    if (w.uturnAt && !uturnNear(nr, w.uturnAt)) continue;
+    try {
+      const v = await busRoute([here, {lat: w.via[0], lon: w.via[1], name: w.name, via: true, wayIn: true}, st], heading);
+      if (w.more != null ? v.km <= nr.km + w.more / 1000 : !v.road.man.some(m => m.u || m.dir === 'uturn')) return v;
+    } catch (e) {}
+  }
+  return nr;
+}
 async function goToStart(){
   const t = tsPick; if (!t) return;
   $('tsGo').disabled = true; $('tsMsg').textContent = 'Finding a bus route to the start…'; unlockAudio();
   try {
     const here = {lat: t.h[0], lon: t.h[1], name: 'Here'}, st = startStop(t.bus, t.r);
     let nr = await busRoute([here, st], t.h[2]);
-    /* A start on a busway: the road map gives bus-only roads 10 km/h, so it never takes the bus bays
-       drivers use (straight into the busway, or to turn round on it). Ask for the way through them too. */
-    const uturnNear = (r, at) => r.road.man.some(m => {
-      if (!(m.u || m.dir === 'uturn')) return false;
-      const c = routeCum(r); let i = 0; while (i < c.length - 1 && c[i + 1] < m.s) i++;
-      return dist(r.pts[i][0], r.pts[i][1], at[0], at[1]) < 100;
-    });
-    for (const w of BUSWAY_WAYS_IN) {
-      if (dist(st.lat, st.lon, w.near[0], w.near[1]) > w.r || dist(here.lat, here.lon, w.near[0], w.near[1]) < w.r) continue;
-      if (st.heading == null || angDiff(st.heading, w.head) > 60) continue;
-      if (w.uturnAt && !uturnNear(nr, w.uturnAt)) continue;
-      try {
-        const v = await busRoute([here, {lat: w.via[0], lon: w.via[1], name: w.name, via: true, wayIn: true}, st], t.h[2]);
-        if (w.more != null ? v.km <= nr.km + w.more / 1000 : !v.road.man.some(m => m.u || m.dir === 'uturn')) { nr = v; break; }
-      } catch (e) {}
-    }
+    nr = await viaBusBay(here, st, nr, t.h[2]);
     if (tsPick !== t) return;                                  // driver went back while the route was found
     nr.dest = `the start of bus ${t.bus}`; nr.then = {bus: t.bus, cands: t.all, chosen: t.r};
     $('toStart').hidden = true; tsPick = null;
@@ -2170,7 +2176,8 @@ async function charterReroute(lat, lon, quiet){
   const r = S.route, along = S.lastOnRoute && S.lastOnRoute.r === r ? S.lastOnRoute.along : 0;
   const left = r.stops.slice(1).filter((st, k) => k === r.stops.length - 2 || st.s > along + 30 && !st.wayIn);   // a bus bay picked only because it was on the way: not once off it
   try {
-    const nr = await busRoute([{lat, lon, name: 'Here'}].concat(left), S.heading);
+    let nr = await busRoute([{lat, lon, name: 'Here'}].concat(left), S.heading);
+    if (r.then && left.length === 1) nr = await viaBusBay({lat, lon}, left[0], nr, S.heading);   // to a start on a busway: its bay again (not once near it)
     if (!S.on || S.finished || S.route !== r) return;
     nr.dest = r.dest; nr.then = r.then; nr.stops[0].name = 'Here';
     Object.assign(S, {route: nr, cands: [nr], offRoute: false, overCount: 0, underCount: 0, nearEnd: false,

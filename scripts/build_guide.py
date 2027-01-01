@@ -1432,6 +1432,8 @@ def cross_route(keep, polys, where, min_others=2):
             if v is None and (mine[0] == "s" and not m[2].startswith("at the roundabout") or NAMELESS_RE.match(m[2]) and len(bs) >= 3):
                 keep[k]["man"].remove(m)
                 changes.append(f"{where_}: dropped \"{m[2]}\" (nothing said on {', '.join(names)})")
+            elif v is not None and v[0] == mine[0] and same_turn(mine[1], v[1], loose=True) and not same_turn(mine[1], v[1]):
+                pass                                                   # the same turn, only its road name left out there
             elif v is not None and v[0] == mine[0] and same_turn(mine[1], v[1]):
                 m[1], m[2] = v
                 changes.append(f"{where_}: \"{mine[1]}\" -> \"{v[1]}\" (as on {', '.join(names)})")
@@ -1440,7 +1442,7 @@ def cross_route(keep, polys, where, min_others=2):
     return changes
 DIFFER = []               # the same road the same way, said differently, not made the same (for the log)
 
-def same_turn(a, b):
+def same_turn(a, b, loose=False):
     """The same turn in other words: the same side (or straight), the same roundabout exit."""
     side = lambda t: (re.search(r"\b(left|right|straight|all the way around|U-turn)\b", t) or [None, None])[1]
     exit_ = lambda t: (re.search(r"\b(\w+) exit\b", t) or [None, None])[1]
@@ -1448,6 +1450,7 @@ def same_turn(a, b):
     road = lambda t: (re.search(r"\b(?:onto|towards|to stay on|on) (.+?)\.?$", t) or [None, None])[1]
     ra, rb = road(a), road(b)
     if ra and rb and not (road_key(ra) & road_key(rb)): return False     # onto another road: to be checked
+    if ra and not rb and not loose: return False                            # not to lose the road's name
     return side(a) == side(b) and exit_(a) == exit_(b) and kind(a) == kind(b)
 
 def cmd_guide(data_dir, vdir, cache_path, report_dir):

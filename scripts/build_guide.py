@@ -1449,7 +1449,8 @@ def cross_route(keep, polys, where, min_others=2):
                 for k2, s2, x in group:
                     if win == "mine" and k2 != k:
                         if x is not None: x[1], x[2] = mine
-                        else: keep[k2]["man"].append([round(s2), mine[0], mine[1]]); keep[k2]["man"].sort(key=lambda z: z[0])
+                        elif not any(abs(z[0] - s2) <= 150 and z[1] == mine[0] for z in keep[k2]["man"]):   # said a little off there: not twice
+                            keep[k2]["man"].append([round(s2), mine[0], mine[1]]); keep[k2]["man"].sort(key=lambda z: z[0])
                     elif win == "v" and k2 == k:
                         if v is None: keep[k]["man"].remove(m)
                         else: m[1], m[2] = v

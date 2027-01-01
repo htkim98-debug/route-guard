@@ -191,6 +191,7 @@ select,input[type=text],input[type=search],input[type=number]{border:1px solid v
       <div class="tostart" id="toStart" hidden>
         <p id="tsText"></p>
         <button class="btn go" id="tsGo">Guide me to the start</button>
+        <button class="btn" id="tsMap">See the way on a map</button>
         <button class="btn" id="tsNow">Start alerts now</button>
         <p class="hint" id="tsMsg" role="status"></p>
       </div>
@@ -304,7 +305,7 @@ select,input[type=text],input[type=search],input[type=number]{border:1px solid v
     <h2 id="pvTitle" style="margin:0"></h2>
     <p id="pvSummary" class="hint" style="font-size:15px"></p>
     <div id="pvMap"></div>
-    <p class="hint">A: where the trip starts. B: where it ends.</p>
+    <p class="hint" id="pvPins">A: where the trip starts. B: where it ends.</p>
     <button class="btn go" id="pvStart">Start this direction</button>
     <details id="pvTurnsBox"><summary style="cursor:pointer;font-weight:600">Turn list</summary><ol class="turnlist" id="pvTurns"></ol></details>
   </div>
@@ -772,13 +773,32 @@ async function viaBusBay(here, st, nr, heading){
   }
   return nr;
 }
+async function startRoute(t){             // the bus route from where the driver is to the start
+  const here = {lat: t.h[0], lon: t.h[1], name: 'Here'}, st = startStop(t.bus, t.r);
+  const nr = await busRoute([here, st], t.h[2]);
+  return viaBusBay(here, st, nr, t.h[2]);
+}
+/* The way to the start on the map before setting off: the same route as "Guide me to the start" */
+async function mapToStart(){
+  const t = tsPick; if (!t) return;
+  $('tsMap').disabled = true; $('tsMsg').textContent = 'Finding a bus route to the start…';
+  try {
+    const nr = await startRoute(t);
+    if (tsPick !== t) return;
+    $('tsMsg').textContent = '';
+    const man = nr.road.man.map(m => [m.s, m.dir, m.text]);
+    showPreview(t.bus, null, {pts: nr.pts, dest: `the start of bus ${t.bus}`, desc: `then bus ${t.bus} to ${t.r.dest.replace(/^To\s+/i, '')}`, guide: {man}},
+      {title: `The way to the start of bus ${t.bus}`, go: () => { show('home'); goToStart(); }, label: 'Guide me to the start', pins: 'A: where you are now. B: where bus ' + t.bus + ' starts.', back: () => { show('home'); $('toStart').scrollIntoView({block: 'center'}); }});
+  } catch (e) {
+    $('tsMsg').textContent = netError(e) ? 'Could not get a route. Check the internet connection.' : 'No bus route to the start found from here.';
+  } finally { $('tsMap').disabled = false; }
+}
+$('tsMap').addEventListener('click', mapToStart);
 async function goToStart(){
   const t = tsPick; if (!t) return;
   $('tsGo').disabled = true; $('tsMsg').textContent = 'Finding a bus route to the start…'; unlockAudio();
   try {
-    const here = {lat: t.h[0], lon: t.h[1], name: 'Here'}, st = startStop(t.bus, t.r);
-    let nr = await busRoute([here, st], t.h[2]);
-    nr = await viaBusBay(here, st, nr, t.h[2]);
+    const nr = await startRoute(t);
     if (tsPick !== t) return;                                  // driver went back while the route was found
     nr.dest = `the start of bus ${t.bus}`; nr.then = {bus: t.bus, cands: t.all, chosen: t.r};
     $('toStart').hidden = true; tsPick = null;
@@ -801,10 +821,15 @@ function endPin(ll, i){
   return L.marker(ll, {icon: L.divIcon({className: '', iconSize: [34, 34], iconAnchor: [17, 17],
     html: `<span class="pin" style="background:${i === 0 ? '#13804a' : '#c62828'}">${txt}</span>`}), title: i === 0 ? 'Start' : 'End', alt: i === 0 ? 'Start' : 'End'});
 }
-function showPreview(bus, all, r){
-  pvGo = () => start(bus, findMode === 'sim', all, r);
+let pvBackTo = null;
+function showPreview(bus, all, r, opt){
+  opt = opt || {};
+  pvGo = opt.go || (() => start(bus, findMode === 'sim', all, r));
+  pvBackTo = opt.back || null;
+  $('pvStart').textContent = opt.label || 'Start this direction';
+  $('pvPins').textContent = opt.pins || 'A: where the trip starts. B: where it ends.';
   const dest = r.dest.replace(/^To\s+/i, '');
-  $('pvTitle').textContent = `Bus ${bus} to ${dest}`;
+  $('pvTitle').textContent = opt.title || `Bus ${bus} to ${dest}`;
   $('pvSub').textContent = r.school ? 'School bus' : (r.desc || '');
   const man = (r.guide && r.guide.man) || [];
   $('pvSummary').textContent = [(routeLen(r.pts) / 1000).toFixed(1) + ' km', man.length ? `${man.length} turn${man.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
@@ -823,7 +848,7 @@ function showPreview(bus, all, r){
   endPin(r.pts[0], 0).addTo(pvLayer); endPin(r.pts[r.pts.length - 1], 1).addTo(pvLayer);
   setTimeout(() => { pvMap.invalidateSize(); pvMap.fitBounds(r.pts, {padding: [24, 24]}); }, 50);
 }
-$('pvBack').addEventListener('click', () => show('home'));
+$('pvBack').addEventListener('click', () => pvBackTo ? pvBackTo() : show('home'));
 $('pvStart').addEventListener('click', () => pvGo && pvGo());
 
 /* ---------- Routes editor ---------- */

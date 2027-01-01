@@ -1342,6 +1342,114 @@ def cmd_tiles(vdir, pbfs):
     n = sum(len(f) for _, _, f in os.walk(os.path.join(vdir, "tiles")))
     print(f"road map ready: {n} tiles")
 
+def cross_route(keep, polys, where, min_others=2):
+    """The same road the same way, the same guidance, whichever bus (603 into Castle Hill said "turn left
+    onto Old Northern Road" at a slight bend where 637 and the others on the same road said nothing: 603's
+    timetable line is off the road there, so the road map was matched differently). Each turn said on a
+    route is checked against the other routes that drive the same stretch the same way there (within 20 m,
+    within 20 m of it from 150 m before to 200 m after); where at least two other buses all say the same and this
+    route alone says something else (or nothing), it is said as they say. Returns the changes (for the log)."""
+    import math as _m
+    CELL = 0.001                                           # about 100 m
+    cell = lambda q: (int(_m.floor(q[0] / CELL)), int(_m.floor(q[1] / CELL)))
+    bus_of = {k: {(city, bus) for _, city, bus, _ in where.get(k, [])} for k in keep}
+    L = {}                                                 # key -> (pts, cum)
+    for k, c in keep.items():
+        if c.get("ok") and polys.get(k):
+            pts = decode(polys[k]); L[k] = (pts, cum_dist(pts))
+    def at(k, s):
+        pts, cum = L[k]; s = max(0.0, min(s, cum[-1]))
+        i = bisect.bisect_left(cum, s)
+        if i <= 0: return pts[0]
+        if i >= len(pts): return pts[-1]
+        t = (s - cum[i - 1]) / ((cum[i] - cum[i - 1]) or 1)
+        a, b = pts[i - 1], pts[i]
+        return (a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t)
+    def heads(k, s):
+        return bearing(at(k, s - 60), at(k, s - 15)), bearing(at(k, s + 15), at(k, s + 60))
+    spots = {}                                             # cells with a turn said in them
+    for k in L:
+        for m in keep[k]["man"]: spots.setdefault(cell(at(k, m[0])), None)
+    segs = collections.defaultdict(list)                   # cell -> [(key, i)] segments of route lines
+    for k, (pts, cum) in L.items():
+        for i in range(len(pts) - 1):
+            a, b = pts[i], pts[i + 1]
+            c0, c1 = cell(a), cell(b)
+            for cx in range(min(c0[0], c1[0]) - 1, max(c0[0], c1[0]) + 2):
+                for cy in range(min(c0[1], c1[1]) - 1, max(c0[1], c1[1]) + 2):
+                    if (cx, cy) in spots: segs[(cx, cy)].append((k, i))
+    def proj(k, i, q):                                     # distance from q to segment i, and where along
+        pts, cum = L[k]; a, b = pts[i], pts[i + 1]
+        kx = 111320 * _m.cos(_m.radians(q[0]))
+        ax, ay, bx, by = (a[1] - q[1]) * kx, (a[0] - q[0]) * 111320, (b[1] - q[1]) * kx, (b[0] - q[0]) * 111320
+        dx, dy = bx - ax, by - ay; ll = dx * dx + dy * dy
+        t = 0.0 if ll == 0 else max(0.0, min(1.0, -(ax * dx + ay * dy) / ll))
+        return _m.hypot(ax + t * dx, ay + t * dy), cum[i] + t * (cum[i + 1] - cum[i])
+    norm = lambda m: (m[1], m[2]) if m else None
+    changes, seen = [], set()
+    for k in L:
+        total = L[k][1][-1]
+        for m in list(keep[k]["man"]):
+            s = m[0]
+            if s < 200 or s > total - 250 or m[2] == "turn around and come back": continue
+            q = at(k, s); hin, hout = heads(k, s)
+            # the other routes through here the same way: their own turn said here (or none)
+            best = {}
+            for k2, i in segs.get(cell(q), []):
+                if k2 == k or not (bus_of[k2] - bus_of[k]): continue
+                d, s2 = proj(k2, i, q)
+                if d > 20 or (k2 in best and best[k2][0] <= d): continue
+                best[k2] = (d, s2)
+            votes = collections.defaultdict(set)           # what is said -> other buses saying it
+            own = None
+            for k2, (d, s2) in best.items():
+                t2 = L[k2][1][-1]
+                if s2 < 150 or s2 > t2 - 150: continue
+                h1, h2 = heads(k2, s2)
+                if abs(turn(h1, hin)) > 30 or abs(turn(h2, hout)) > 30: continue
+                # the same way all along, from 150 m before to 200 m after (not a route turning off at the
+                # next corner)
+                if s2 < 200 or s2 > t2 - 250 or any(dist(at(k, s + o), at(k2, s2 + o)) > 20 for o in (-150, -100, -50, 50, 100, 150, 200)): continue
+                near = [x for x in keep[k2]["man"] if abs(x[0] - s2) <= 40]
+                said = min(near, key=lambda x: abs(x[0] - s2)) if near else None
+                if said and said[2] == "turn around and come back": continue
+                for b in bus_of[k2] - bus_of[k]: votes[norm(said)].add(b)
+            if not votes: continue
+            mine = norm(m)
+            others = {v for v, bs in votes.items()}
+            if mine in others or len(others) != 1: continue
+            (v, bs), = votes.items()
+            if len(bs) < min_others: continue
+            tag = (k, s)
+            if tag in seen: continue
+            seen.add(tag)
+            names = sorted(f"{b[1]}" for b in bs)[:5]
+            mybus = sorted(b[1] for b in bus_of[k])[:2]
+            where_ = f"{q[0]:.5f},{q[1]:.5f} {'/'.join(mybus)}"
+            # made the same only where it can't be a real difference between the buses: a "go straight" or
+            # "stay on" the others don't say, a nameless turn at least three others don't say, or the same
+            # turn (same way, same exit) worded differently; anything else is listed to be checked
+            if v is None and (mine[0] == "s" and not m[2].startswith("at the roundabout") or NAMELESS_RE.match(m[2]) and len(bs) >= 3):
+                keep[k]["man"].remove(m)
+                changes.append(f"{where_}: dropped \"{m[2]}\" (nothing said on {', '.join(names)})")
+            elif v is not None and v[0] == mine[0] and same_turn(mine[1], v[1]):
+                m[1], m[2] = v
+                changes.append(f"{where_}: \"{mine[1]}\" -> \"{v[1]}\" (as on {', '.join(names)})")
+            else:
+                DIFFER.append(f"{where_}: \"{mine[1] if mine else ''}\" but \"{v[1] if v else '(nothing)'}\" on {', '.join(names)}")
+    return changes
+DIFFER = []               # the same road the same way, said differently, not made the same (for the log)
+
+def same_turn(a, b):
+    """The same turn in other words: the same side (or straight), the same roundabout exit."""
+    side = lambda t: (re.search(r"\b(left|right|straight|all the way around|U-turn)\b", t) or [None, None])[1]
+    exit_ = lambda t: (re.search(r"\b(\w+) exit\b", t) or [None, None])[1]
+    kind = lambda t: "rbt" if t.startswith("at the roundabout") else "lights" if t.startswith("at the lights") else "turn" if re.match(r"^(turn|bear|make)", t) else "other"
+    road = lambda t: (re.search(r"\b(?:onto|towards|to stay on|on) (.+?)\.?$", t) or [None, None])[1]
+    ra, rb = road(a), road(b)
+    if ra and rb and not (road_key(ra) & road_key(rb)): return False     # onto another road: to be checked
+    return side(a) == side(b) and exit_(a) == exit_(b) and kind(a) == kind(b)
+
 def cmd_guide(data_dir, vdir, cache_path, report_dir):
     cfg = write_config(vdir)
     try:
@@ -1349,12 +1457,12 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     except (OSError, ValueError):
         cache = {}
     files = sorted(f for f in glob.glob(os.path.join(data_dir, "*", "*", "*.json")) if not f.endswith("index.json"))
-    work, where = {}, {}
+    work, where, polys = {}, {}, {}
     for fn in files:
         with open(fn) as f: d = json.load(f)
         for v in d["directions"]:
             key = v["id"] + "|" + hashlib.sha1(v["poly"].encode()).hexdigest()[:12]
-            where.setdefault(key, []).append((fn, d["city"], d["bus"], v["headsign"]))
+            where.setdefault(key, []).append((fn, d["city"], d["bus"], v["headsign"])); polys[key] = v["poly"]
             c = cache.get(key)
             if not (c and c.get("v") == CACHE_V): work[key] = v["poly"]
     show = {b.strip().upper() for b in os.environ.get("SHOW_BUS", "").split(",") if b.strip()}
@@ -1420,6 +1528,14 @@ def cmd_guide(data_dir, vdir, cache_path, report_dir):
     tmp = cache_path + ".tmp"
     with open(tmp, "w") as f: json.dump(keep, f, separators=(",", ":"))
     os.replace(tmp, cache_path)
+    # the same road the same way, the same guidance on every bus (after the cache is saved: worked out
+    # afresh each build from all the routes, so a route matched again doesn't keep an old choice)
+    keep = json.loads(json.dumps(keep))
+    xr = cross_route(keep, polys, where)
+    print(f"turns made the same as on the other buses along the same road: {len(xr)}")
+    for x in xr[:3000]: print(f"  SAMEWAY {x}")
+    print(f"the same road the same way said differently, to check: {len(set(DIFFER))}")
+    for x in sorted(set(DIFFER))[:3000]: print(f"  SAMEWAYDIFF {x}")
 
     # write the turns into the route files
     for fn in files:
